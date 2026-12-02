@@ -669,6 +669,7 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
 - `KINC_IMAGE`: Image to use (default: `localhost/kinc/node:v1.37.3`)
 - `KINC_SKIP_SYSCTL_CHECKS`: Bypass inotify/keyring checks (default: `false`)
 - `KINC_ENABLE_FARO`: Enable Faro event capture (default: `false`, CI: `true`)
+- `KINC_ENABLE_KUBEVIRT`: Pass `/dev/kvm`, `/dev/net/tun` and `/dev/vhost-net` into each node so it can back a KubeVirt VM (default: `false`). Requires `sudo ./tools/setup-kubevirt-host.sh` first — see [KubeVirt / Nested Virtualisation](#kubevirt--nested-virtualisation-optional)
 - `KINC_AUDIT_RESOURCES`: Comma-separated `<group>/<resource>` to audit reads and deletes of (default: unset, no audit flags at all)
 - `KINC_WORKERS`: Worker nodes to join (default: `0`, a single-node cluster)
 - `KINC_NODE_MEMORY`, `KINC_NODE_CPUS`: what each node may use (default: unset, unlimited)
@@ -997,6 +998,56 @@ genuinely once per cluster - `kubeadm init`, the CA, etcd - stays once.
 # variables the cluster was deployed with.
 KINC_NODE_MEMORY=2G KINC_NODE_CPUS=1 \
   ./tools/ci-verify-node-resources.sh default
+```
+
+### KubeVirt / Nested Virtualisation (Optional)
+
+A kinc node can back a KubeVirt VM, but not by default. Two things are needed, and the second is the one that wastes an afternoon.
+
+```bash
+sudo ./tools/setup-kubevirt-host.sh        # once per host
+KINC_ENABLE_KUBEVIRT=true ./tools/deploy.sh
+```
+
+**The devices.** `KINC_ENABLE_KUBEVIRT=true` passes `/dev/kvm`, `/dev/net/tun` and `/dev/vhost-net` into the node. All three, not just `/dev/kvm`: with only KVM you get an accelerated CPU and an *emulated* network, and the VM still starts — which is a confusing thing to debug. It is opt-in because `--device` on a device that does not exist fails the unit at start rather than degrading, and not every host has `/dev/kvm`.
+
+**The ownership, and why `0666` does not help.** The node container is rootless. Podman maps container uid 0 to the invoking user and leaves host uid 0 *outside* the mapping, so a root-owned device appears inside the container as `nobody`. The kernel refuses to chown a file whose current owner is unmapped no matter what capabilities the caller holds — the node runs with `--cap-add=all` and still cannot do it. That is exactly where KubeVirt stops, because virt-handler hands each VM's devices to the qemu identity (uid 107) and has no switch to skip it:
+
+```
+chown /dev/kvm: operation not permitted
+```
+
+**Both uid and gid must map.** Fixing only the owner is not enough — a device owned `<uid>:kvm` reads inside the container as `0:65534`, because group 36 is still outside the mapping, and the chown still fails:
+
+```
+owner-only:  /dev/kvm 0:65534      chown 107:107 -> EPERM
+both:        /dev/kvm 0:0          chown 107:107 -> OK
+```
+
+`setup-kubevirt-host.sh` writes a udev rule owning the three devices as the kinc user's uid *and* primary gid, using numeric ids on purpose: udev resolves `OWNER=` through NSS at rule time and these rules fire on early-boot module loads. Owning them as `107` up front does **not** work — with a user namespace, host 107 maps to a subuid rather than to 107 inside.
+
+**Modules.** `vhost_net` and `tun` must be loaded by the *host*. The device nodes are declared `static_node` by udev, so they exist from boot whether or not the module is loaded and `--device` will not fail on them — the fault surfaces much later. The container cannot load them either: autoload is a `request_module()` on behalf of the caller, needing `CAP_SYS_MODULE` against the host kernel, which a rootless user namespace never grants. The setup script loads them and persists that in `/etc/modules-load.d/`.
+
+`deploy.sh` checks all of this before it deploys, so a host that is not ready is named at deploy time rather than as an opaque chown error later.
+
+**arm64 caveat.** The obvious check is misleading: a host can have a working `/dev/kvm` and still be unable to nest. A Raspberry Pi 4 (Cortex-A72) is bare ARMv8.0 — nested virtualisation needs ARMv8.4-NV, and arm64 KVM exposes no `nested` module parameter at all, so there is nothing to switch on:
+
+```
+Features : fp asimd evtstrm crc32 cpuid
+/sys/module/kvm/parameters/nested   # does not exist on arm64
+```
+
+**Verifying.** Inspection is not sufficient — a device can look right and still fail. The check that matters is whether the chown succeeds, which is what the setup script does and what to repeat from a privileged pod on the node:
+
+```sh
+for d in /dev/kvm /dev/net/tun /dev/vhost-net; do
+  before=$(stat -c %u:%g $d)
+  if chown 107:107 $d 2>/dev/null; then
+    echo "$d OK (was $before)"; chown 0:0 $d
+  else
+    echo "$d FAIL (owner $before)"
+  fi
+done
 ```
 
 ### Faro Event Capture (Optional)

@@ -20,7 +20,14 @@ SecurityLabelType=container_runtime_t
 # "capset: Operation not permitted" and the agent never starts. Rootless keeps
 # this bounded: these are capabilities inside the user namespace, where
 # container root maps to the invoking user on the host.
-PodmanArgs=--cap-add=all --device /dev/fuse --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.keep_addr_on_down=1 --sysctl net.netfilter.nf_conntrack_tcp_timeout_established=86400 --sysctl net.netfilter.nf_conntrack_tcp_timeout_close_wait=3600
+# VIRT_DEVICES_PLACEHOLDER is empty unless KINC_ENABLE_KUBEVIRT=true, and then
+# carries /dev/kvm, /dev/net/tun and /dev/vhost-net. Opt-in because --device on
+# a device that does not exist fails this unit at start rather than degrading,
+# and not every host has /dev/kvm. Passing only /dev/kvm is the trap worth
+# avoiding: the VM starts with an accelerated CPU and an emulated NIC, so it
+# reads as working. See tools/lib-virt-devices.sh for why ownership of those
+# devices, not their mode, is what makes them usable from a rootless node.
+PodmanArgs=--cap-add=all --device /dev/fuse VIRT_DEVICES_PLACEHOLDER --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.keep_addr_on_down=1 --sysctl net.netfilter.nf_conntrack_tcp_timeout_established=86400 --sysctl net.netfilter.nf_conntrack_tcp_timeout_close_wait=3600
 
 # Tmpfs mounts (rootless configuration)
 Tmpfs=/tmp:rw,rprivate,nosuid,nodev,tmpcopyup
