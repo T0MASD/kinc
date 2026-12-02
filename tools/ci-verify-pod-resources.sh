@@ -66,7 +66,29 @@ spec:
 EOF
 
 cp "$WORK/fits/etcd.yaml" "$WORK/exceeds/etcd.yaml"
-sed 's/memory: 1Gi/memory: 3Gi/' "$WORK/fits/kube-apiserver.yaml" > "$WORK/exceeds/kube-apiserver.yaml"
+
+# Written out, not derived from the one above with sed. A fixture built by
+# substituting text into YAML is a fixture that can drift into something else
+# while still matching the pattern it was cut from - and the thing under test
+# here is precisely how a manifest is READ, so the input should be stated, not
+# computed. The only difference from fits/ is the limit.
+cat > "$WORK/exceeds/kube-apiserver.yaml" <<'EOF'
+apiVersion: v1
+kind: Pod
+metadata:
+  name: kube-apiserver
+  namespace: kube-system
+spec:
+  containers:
+  - name: kube-apiserver
+    image: registry.k8s.io/kube-apiserver:v1.37.3
+    resources:
+      requests:
+        cpu: 250m
+        memory: 512Mi
+      limits:
+        memory: 3Gi
+EOF
 
 ALLOC=$(( 2 * 1024 * 1024 * 1024 ))
 
