@@ -151,6 +151,15 @@ jobs:
           echo "✅ Image built successfully"
         shell: bash
 
+      # Needs the image and no cluster, so it runs here rather than after a
+      # deploy: a bad yq filter or a units bug fails in seconds instead of
+      # thirty minutes in. It runs INSIDE the image on purpose - yq is two
+      # different programs with two different filter languages depending on
+      # the packager, and only the image's own copy is evidence.
+      - name: Static pod limits fit inside allocatable
+        run: ./tools/ci-verify-pod-resources.sh
+        shell: bash
+
       - name: Deploy cluster (baked-in config)
         run: |
           echo "=== Deploying cluster with baked-in configuration ==="
@@ -1292,6 +1301,15 @@ jobs:
 
       - name: Build kinc image
         run: ./tools/build.sh
+        shell: bash
+
+      # Needs the image and no cluster, so it runs here rather than after a
+      # deploy: a bad yq filter or a units bug fails in seconds instead of
+      # thirty minutes in. It runs INSIDE the image on purpose - yq is two
+      # different programs with two different filter languages depending on
+      # the packager, and only the image's own copy is evidence.
+      - name: Static pod limits fit inside allocatable
+        run: ./tools/ci-verify-pod-resources.sh
         shell: bash
 
       - name: Deploy and verify
