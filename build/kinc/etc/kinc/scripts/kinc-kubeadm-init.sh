@@ -33,6 +33,15 @@ phase kubeconfig all
 phase etcd local
 phase control-plane apiserver
 phase control-plane controller-manager
+
+# The one window where the control-plane manifests exist and nothing is running
+# them. kubeadm has just written etcd, apiserver and controller-manager into
+# /etc/kubernetes/manifests, and the kubelet that would start them is the next
+# phase - so a limit this node can never honour can still be named as a limit,
+# rather than discovered hours later as OOM churn wearing someone else's error
+# message. Refusing here costs an init; not refusing costs an afternoon.
+/etc/kinc/scripts/kinc-check-pod-resources.sh
+
 phase kubelet-start
 
 # Wait for an authorized request, not for /healthz. The API server answers

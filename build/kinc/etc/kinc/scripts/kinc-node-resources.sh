@@ -27,6 +27,25 @@ DROPIN="${DROPIN_DIR}/20-kinc-node-resources.conf"
 
 log() { echo "[kinc-node-resources] $*"; }
 
+# Warn - never fail - about static pod memory limits this node cannot honour.
+#
+# Called on EVERY exit path, including the two that reserve nothing, because
+# "nothing reserved" is itself an answer about resources: allocatable is then
+# the whole machine, and a limit above even that is still unreachable.
+#
+# Warning rather than failing is the point. A first boot is covered by the hard
+# check in kinc-kubeadm-init.sh, which runs while the manifests exist and the
+# kubelet has not started them. This path is a cluster coming BACK, and
+# 13-kinc-node-resources.conf makes the kubelet Require= this unit - so a
+# non-zero exit here would not warn an operator, it would hold the node down,
+# and the operator needs the node up to fix the manifest at all. It also keeps
+# a bug in the check itself to a log line rather than a fleet that will not
+# boot.
+check_static_pods() {
+    [[ -x /etc/kinc/scripts/kinc-check-pod-resources.sh ]] || return 0
+    /etc/kinc/scripts/kinc-check-pod-resources.sh --warn --dropin "$DROPIN" || true
+}
+
 # Nothing asked for means nothing reserved, and that has to be able to take
 # effect on a cluster that previously had a limit. Leaving the last render in
 # place would be the same freezing bug one level down: a cluster would carry a
@@ -36,6 +55,7 @@ if [[ -z "${KINC_NODE_MEMORY:-}${KINC_NODE_CPUS:-}" ]]; then
         rm -f "$DROPIN"
         log "no node limits asked for; removed the previous reservation"
     fi
+    check_static_pods
     exit 0
 fi
 
@@ -136,6 +156,7 @@ fi
 # reserve and any previous render must still go.
 if [[ -z "${_SYS_MEM_KI}${_SYS_CPU}${_KUBE_CPU}" ]]; then
     rm -f "$DROPIN"
+    check_static_pods
     exit 0
 fi
 
@@ -156,3 +177,5 @@ tmp="${DROPIN}.tmp"
 } > "$tmp"
 mv -f "$tmp" "$DROPIN"
 log "wrote ${DROPIN}"
+
+check_static_pods

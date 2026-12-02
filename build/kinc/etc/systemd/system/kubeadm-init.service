@@ -3,6 +3,21 @@ Description=kubeadm Kubernetes Cluster Initialization
 Documentation=https://kubernetes.io/docs/reference/setup-tools/kubeadm/
 After=kinc-preflight.service
 Requires=kinc-preflight.service
+
+# kinc-kubeadm-init.sh checks the control-plane manifests against this node's
+# allocatable before it starts the kubelet, and allocatable is only knowable
+# once kinc-node-resources has written 20-kinc-node-resources.conf. Without
+# this ordering the check still runs, but with nothing reserved yet it reads
+# allocatable as the whole machine - so it would pass a 3Gi limit on a node
+# capped at 2Gi, which is the exact shape it exists to refuse. A weaker check
+# that still says OK is worse than no check.
+#
+# No cycle. kinc-node-resources is After=local-fs.target and Before=kubelet
+# only; it takes no dependency on kubeadm. The deadlock warned about in its
+# own unit file is the opposite arrangement - a unit that is both
+# After=kubeadm-init and Before=kubelet - and this is not that.
+After=kinc-node-resources.service
+Wants=kinc-node-resources.service
 ConditionPathExists=!/var/lib/kubeadm-initialized
 ConditionPathExists=/tmp/kubeadm-final.conf
 
