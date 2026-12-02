@@ -1,0 +1,25 @@
+# kube-scheduler: a memory request floor.
+#
+# A REQUEST, and deliberately no limit. kubeadm gives the control-plane static
+# pods CPU requests and no memory request at all, so the scheduler reads a
+# control plane as a nearly empty node and fills it with work whose memory the
+# control plane is already holding. These floors end that.
+#
+# They are floors, not forecasts: what the component needs to function on a
+# small cluster, not what it grows to. A Go process expands into whatever
+# memory is available, so sizing a request from observed working set inflates
+# it and takes capacity from the nodes that would have scheduled against it.
+#
+# No limit, because the only honest default is none.
+# Its footprint follows the node count and the pending-pod backlog, which
+# kinc cannot know at init.
+#
+# A limit is the operator's to set, once they have measured their own cluster -
+# see "Sizing the control plane" in the README. kinc-check-pod-resources.sh
+# validates whatever they choose against this node's allocatable at init.
+spec:
+  containers:
+    - name: kube-scheduler
+      resources:
+        requests:
+          memory: 64Mi

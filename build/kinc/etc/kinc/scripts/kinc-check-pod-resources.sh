@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Refuse a static pod whose memory limit this node can never honour.
+# Refuse a control plane this node cannot carry.
 #
 # kinc-node-resources.sh computes what the node may offer and makes the kubelet
 # advertise it honestly. Nothing checked the other direction: a static pod in
@@ -17,6 +17,13 @@
 # an empty result reads as "no OOMKills".
 #
 # The numbers are knowable at boot, so this says it at boot.
+#
+# Two faults, refused for different reasons. A memory LIMIT above allocatable
+# is the one above: unreachable, so the kernel kills instead of the cgroup
+# throttling. The sum of memory REQUESTS above allocatable is not that at all -
+# nothing is killed, because the kubelet admits a static pod whatever it asks
+# for - it means the node's own control plane wants more than the node has, so
+# every pod the scheduler sends here lands on memory already spoken for.
 #
 # Usage:
 #   kinc-check-pod-resources.sh [--manifests DIR] [--allocatable-bytes N] [--warn]
@@ -107,6 +114,7 @@ log "allocatable on this node: $(mi "$ALLOCATABLE")Mi"
 
 violations=0
 sum_requests=0
+request_faults=0
 
 for m in "${manifests[@]}"; do
     pod=$(yq eval '.metadata.name // ""' "$m" 2>/dev/null || true)
@@ -140,24 +148,49 @@ for m in "${manifests[@]}"; do
     done < <(yq eval '.spec.containers[] | (.name // "") + "|" + (.resources.limits.memory // "") + "|" + (.resources.requests.memory // "")' "$m" 2>/dev/null || true)
 done
 
-# The sum of requests is the scheduler's view rather than the kernel's: static
-# pods are placed by the kubelet regardless, so this does not fail a boot on its
-# own. It still says so, because requests that do not fit mean every other pod
-# the scheduler sends here is placed against memory already spoken for.
+# The sum of requests fails for a different reason than a limit does, and the
+# distinction is worth keeping: nothing here is OOM-killed. Static pods are
+# admitted by the kubelet whatever they request. But a node whose own control
+# plane asks for more memory than the node has is a node that cannot host a
+# control plane - every pod the scheduler sends here afterwards is placed
+# against memory already spoken for, and the scheduler cannot see it.
+#
+# A tight fit is not this. A control plane sized to be exactly a control plane
+# reports requests just under allocatable and passes; only exceeding refuses.
+#
+# The figure is the manifests present when this runs, which on the init path is
+# not all of them: kinc-kubeadm-init.sh writes the scheduler's manifest last,
+# after the kubelet is up, to keep it from starting before its own RBAC exists.
+# So init sees etcd, the API server and the controller manager, and the first
+# boot after that sees all four. The count is logged for that reason.
 if (( sum_requests > ALLOCATABLE )); then
-    log "⚠️  static pod memory requests total $(mi "$sum_requests")Mi against allocatable $(mi "$ALLOCATABLE")Mi"
-    log "   Nothing is left for scheduled workloads, and the scheduler cannot see that."
+    log "❌ static pod memory requests total $(mi "$sum_requests")Mi against allocatable $(mi "$ALLOCATABLE")Mi"
+    log "   This node is too small to host a control plane: its own static pods ask"
+    log "   for more memory than the node has, so nothing scheduled here can fit."
+    request_faults=1
 fi
 
-if (( violations > 0 )); then
+if (( violations > 0 || request_faults > 0 )); then
     if $WARN_ONLY; then
-        log "⚠️  ${violations} static pod memory limit(s) above allocatable - not failing on this path"
+        if (( violations > 0 )); then
+            log "⚠️  ${violations} static pod memory limit(s) above allocatable - not failing on this path"
+        fi
+        if (( request_faults > 0 )); then
+            log "⚠️  static pod memory requests exceed allocatable - not failing on this path"
+        fi
         exit 0
     fi
-    log "❌ refusing to start the kubelet with ${violations} unreachable memory limit(s)"
-    log "   Raise the node's memory (KINC_NODE_MEMORY) or lower the limit in the patch"
-    log "   that set it. A limit above allocatable is never honoured, only OOM-killed."
+    if (( violations > 0 )); then
+        log "❌ refusing to start the kubelet with ${violations} unreachable memory limit(s)"
+        log "   Raise the node's memory (KINC_NODE_MEMORY) or lower the limit in the patch"
+        log "   that set it. A limit above allocatable is never honoured, only OOM-killed."
+    fi
+    if (( request_faults > 0 )); then
+        log "   Raise the node's memory (KINC_NODE_MEMORY), or lower the requests in the"
+        log "   patches that set them - /etc/kinc/patches by default."
+    fi
     exit 1
 fi
 
-log "✅ every static pod memory limit fits inside allocatable"
+log "✅ ${#manifests[@]} static pod manifest(s) read; every memory limit fits inside"
+log "   allocatable, and requests total $(mi "$sum_requests")Mi of $(mi "$ALLOCATABLE")Mi"
