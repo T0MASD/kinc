@@ -1009,6 +1009,7 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
             -e "s/Volume=kinc-etc-kubernetes:/Volume=${WORKER_CONTAINER}-etc-kubernetes:/g" \
             -e "s|CLUSTER_SLICE_PLACEHOLDER|${CLUSTER_SLICE}|g" \
             -e "s|NODE_LIMITS_PLACEHOLDER|${WORKER_NODE_LIMITS}|g" \
+            -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
             -e "s/kinc-etc-kubernetes-volume.service/${WORKER_CONTAINER}-etc-kubernetes-volume.service/g" \
             runtime/quadlet/kinc-worker.container > ~/.config/containers/systemd/${WORKER_CONTAINER}.container
         if [ -n "$WORKER_NODE_ENV" ]; then

@@ -53,6 +53,31 @@ for q in runtime/quadlet/kinc-control-plane.container runtime/quadlet/kinc-worke
 done
 ok "both quadlets substitute cleanly on and off"
 
+# The bug this exists to catch, found the expensive way: deploy.sh renders the
+# worker quadlet in a DIFFERENT sed block from the control plane, and adding
+# the substitution to one of them left VIRT_DEVICES_PLACEHOLDER in the worker
+# unit, where podman took it as a literal argument. Every job that deployed a
+# worker failed; the three that did not, passed.
+#
+# So this does not check a substitution in isolation - it checks that every
+# site which renders a quadlet performs it. A new render site added later is
+# caught here rather than by five red jobs.
+echo "── every quadlet rendering site substitutes the placeholder ──"
+sites=0; covered=0
+while IFS=: read -r f line _; do
+    [ -n "${f:-}" ] || continue
+    sites=$(( sites + 1 ))
+    start=$(( line > 45 ? line - 45 : 1 ))
+    if sed -n "${start},${line}p" "$f" | grep -q 'VIRT_DEVICES_PLACEHOLDER'; then
+        covered=$(( covered + 1 ))
+    else
+        fail "${f}:${line} renders a quadlet without substituting VIRT_DEVICES_PLACEHOLDER"
+    fi
+done < <(grep -n 'runtime/quadlet/kinc-.*\.container' tools/deploy.sh tools/join-host.sh)
+[ "$sites" -gt 0 ] || fail "found no quadlet rendering sites - has the layout changed?"
+[ "$sites" -eq "$covered" ] && ok "all ${sites} rendering sites substitute" \
+                            || fail "only ${covered} of ${sites} rendering sites substitute"
+
 echo "── a host without the devices is refused, with the remedy ──"
 out=$(virt_devices_check /definitely/not/a/device 2>&1) && fail "accepted a missing device" \
     || ok "missing device refused"
