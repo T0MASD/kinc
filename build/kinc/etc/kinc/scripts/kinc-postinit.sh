@@ -95,6 +95,16 @@ fi
 # that range, so the figure the scheduler reserves is one a healthy kube-proxy
 # actually occupies.
 #
+# MEMORY ONLY, NO CPU REQUEST - and that is deliberate. An earlier version of
+# this asked for 10m CPU as well, which is ten times the 1m actually observed,
+# and it broke the multi-node CI job: the node runs under CPUQuota, its CPU
+# requests were already close to allocatable, and 10m on a DaemonSet that runs
+# on every node was enough to leave coredns' second replica Pending with
+# "Insufficient cpu". postinit then waited on a rollout that could never finish.
+# CPU is not what the scheduler was undercounting here; memory was. Leaving the
+# CPU request out keeps the QoS class Burstable all the same, because a memory
+# request and limit are enough for that.
+#
 # A memory limit is safe here, which is not true of every daemon. The peak above
 # is mostly page cache, and cgroup v2 reclaims that at the limit rather than
 # OOM-killing for it; 192Mi is five times the observed peak and leaves the
@@ -111,12 +121,12 @@ fi
 # this patch rolls kube-proxy on every node in the cluster, so a gate that does
 # not converge turns one rollout into an endless series of them.
 kp_state=$(kubectl -n kube-system get daemonset kube-proxy \
-    -o jsonpath='{.spec.template.spec.containers[0].securityContext.privileged} {.spec.template.spec.containers[0].securityContext.capabilities.add} {.spec.template.spec.containers[0].resources.requests.cpu} {.spec.template.spec.containers[0].resources.requests.memory} {.spec.template.spec.containers[0].resources.limits.memory}')
-if [[ "$kp_state" == 'false ["NET_ADMIN"] 10m 64Mi 192Mi' ]]; then
+    -o jsonpath='{.spec.template.spec.containers[0].securityContext.privileged} {.spec.template.spec.containers[0].securityContext.capabilities.add} {.spec.template.spec.containers[0].resources.requests.memory} {.spec.template.spec.containers[0].resources.limits.memory}')
+if [[ "$kp_state" == 'false ["NET_ADMIN"] 64Mi 192Mi' ]]; then
     log "✅ kube-proxy already set up for rootless operation"
 else
     log "Patching kube-proxy DaemonSet for rootless operation..."
-    if kubectl patch daemonset kube-proxy -n kube-system --type='json' -p='[{"op": "replace", "path": "/spec/template/spec/containers/0/securityContext/privileged", "value": false}, {"op": "add", "path": "/spec/template/spec/containers/0/securityContext/capabilities", "value": {"add": ["NET_ADMIN"]}}, {"op": "add", "path": "/spec/template/spec/containers/0/resources", "value": {"requests": {"cpu": "10m", "memory": "64Mi"}, "limits": {"memory": "192Mi"}}}]'; then
+    if kubectl patch daemonset kube-proxy -n kube-system --type='json' -p='[{"op": "replace", "path": "/spec/template/spec/containers/0/securityContext/privileged", "value": false}, {"op": "add", "path": "/spec/template/spec/containers/0/securityContext/capabilities", "value": {"add": ["NET_ADMIN"]}}, {"op": "add", "path": "/spec/template/spec/containers/0/resources", "value": {"requests": {"memory": "64Mi"}, "limits": {"memory": "192Mi"}}}]'; then
         log "✅ kube-proxy patched for rootless operation"
     else
         log "❌ Failed to patch kube-proxy for rootless operation"
