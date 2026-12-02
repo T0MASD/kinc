@@ -1,0 +1,31 @@
+[Unit]
+Description=Render this node's disk backstop for the kubelet
+Documentation=file:///etc/kinc/scripts/kinc-node-disk.sh
+
+# Every boot, for the same reason kinc-node-resources runs on every boot: this
+# writes a kubelet drop-in, and a drop-in that is only written once freezes at
+# whatever first built the cluster. Running each time is also what lets the
+# setting be CHANGED or removed - unset the variable and the render goes.
+#
+# Ordered before the kubelet so the drop-in is in place when it reads its
+# config directory, and after nothing else. This needs only the environment,
+# so it takes no dependency on kubeadm-init - which is what makes
+# Before=kubelet.service safe here, exactly as it is for kinc-node-resources.
+Before=kubelet.service
+After=local-fs.target
+
+[Service]
+# systemd does not hand a service its own environment; the quadlet sets these
+# on the container so they reach PID 1. Without this line the unit sees none
+# of them, writes nothing, exits 0 - which is indistinguishable from a
+# deployment that asked for no backstop.
+PassEnvironment=KINC_NODE_EVICTION_HARD KINC_NODE_IMAGE_GC_HIGH KINC_NODE_IMAGE_GC_LOW
+
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/etc/kinc/scripts/kinc-node-disk.sh
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

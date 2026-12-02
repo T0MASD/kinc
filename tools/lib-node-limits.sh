@@ -128,5 +128,27 @@ build_role_limits() {
     # PassEnvironment until this was added, so setting either did nothing.
     [ -n "${KINC_NODE_RESERVED_MEMORY:-}" ] && _ROLE_ENV="${_ROLE_ENV}Environment=KINC_NODE_RESERVED_MEMORY=${KINC_NODE_RESERVED_MEMORY}\n"
     [ -n "${KINC_NODE_RESERVED_CPU:-}" ]    && _ROLE_ENV="${_ROLE_ENV}Environment=KINC_NODE_RESERVED_CPU=${KINC_NODE_RESERVED_CPU}\n"
+    # The disk backstop, read inside the node by kinc-node-disk. Same trap as
+    # the two above and the same remedy: a variable the node never receives is
+    # a setting that silently does nothing, and the operator has no way to tell
+    # that from a setting that was applied and had no effect.
+    #
+    # Unconditional like the rest of this function, so it reaches a node whose
+    # role carries no cpu or memory limit at all - a disk threshold is useful
+    # on an unlimited node too, and is arguably most useful there.
+    #
+    # The percent is escaped because this lands in a systemd Environment=,
+    # where % introduces a specifier. An eviction threshold is written
+    # "nodefs.available=10%,..." - so the % is followed by a comma, which is
+    # not a specifier systemd knows. Tested on systemd 258: an unknown
+    # specifier is passed through unchanged, so the unescaped form happens to
+    # survive, and %% is the documented literal and also yields one %. Relying
+    # on the first is relying on what systemd does not promise; this costs one
+    # expansion and is right either way.
+    if [ -n "${KINC_NODE_EVICTION_HARD:-}" ]; then
+        _ROLE_ENV="${_ROLE_ENV}Environment=KINC_NODE_EVICTION_HARD=${KINC_NODE_EVICTION_HARD//%/%%}\n"
+    fi
+    [ -n "${KINC_NODE_IMAGE_GC_HIGH:-}" ]  && _ROLE_ENV="${_ROLE_ENV}Environment=KINC_NODE_IMAGE_GC_HIGH=${KINC_NODE_IMAGE_GC_HIGH}\n"
+    [ -n "${KINC_NODE_IMAGE_GC_LOW:-}" ]   && _ROLE_ENV="${_ROLE_ENV}Environment=KINC_NODE_IMAGE_GC_LOW=${KINC_NODE_IMAGE_GC_LOW}\n"
     return 0
 }

@@ -674,6 +674,10 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
 - `KINC_NODE_MEMORY`, `KINC_NODE_CPUS`: what each node may use (default: unset, unlimited)
 - `KINC_CLUSTER_MEMORY`, `KINC_CLUSTER_CPUS`: what the cluster may use in total (default: unset, unlimited)
 - `KINC_NODE_RESERVED_MEMORY`, `KINC_NODE_RESERVED_CPU`: what a node keeps for itself rather than offering to the scheduler (default: `2Gi`/`500m` on a control plane, `1Gi`/`200m` on a worker)
+- `KINC_NODE_EVICTION_HARD`: eviction thresholds the kubelet should act on, as `signal=value` pairs, e.g. `nodefs.available=10%,imagefs.available=10%,nodefs.inodesFree=5%` (default: unset, eviction off)
+- `KINC_NODE_IMAGE_GC_HIGH`, `KINC_NODE_IMAGE_GC_LOW`: percentages at which the kubelet starts and stops collecting unused images (default: unset, collection by threshold off — images are still collected by age, `imageMaximumGCAge: 168h`)
+
+  These three are **off by default and should stay off unless you own the filesystem.** A node's view of the disk is the *host's*, not its own share: with several nodes and your own machine behind one filesystem, "15% free" is 15% of your laptop, and a threshold fires for reasons that have nothing to do with the cluster. They are meaningful in the topology kinc is deployed in when a cluster spans machines — one or two nodes on a dedicated VM, where the node is most of the host — and setting them is how you assert that this is your case. `KINC_NODE_EVICTION_HARD` *replaces* the eviction map rather than merging into it, so state every signal you mean to set.
 
 ### `cleanup.sh`
 Remove a kinc cluster and clean up all resources.
