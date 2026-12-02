@@ -384,6 +384,17 @@ WORKER_CPUS="${KINC_WORKER_CPUS:-${KINC_NODE_CPUS:-}}"
 # shellcheck source=tools/lib-node-limits.sh
 . "$(dirname "$0")/lib-node-limits.sh"
 
+# shellcheck source=tools/lib-virt-devices.sh
+. "$(dirname "$0")/lib-virt-devices.sh"
+# Checked here rather than left to fail at container start, where a missing
+# device is "unit failed to start" and a mis-owned one is nothing at all until
+# a VM tries to launch hours later. Both say which device and what to run.
+if virt_devices_enabled; then
+    virt_devices_check || exit 1
+    virt_modules_check || exit 1
+fi
+VIRT_DEVICES="$(virt_devices_args)"
+
 # The initialiser has no join.conf, so the node defaults to 2Gi / 500m.
 check_reservation_fits "$CP_MEMORY" 2Gi "control plane" || exit 1
 check_cpu_reservation_fits "$CP_CPUS" 500m "control plane" || exit 1
@@ -645,6 +656,7 @@ sed -e "s/ContainerName=kinc-control-plane/ContainerName=kinc-${CLUSTER_NAME}-co
     -e "s/Volume=kinc-etc-kubernetes:/Volume=kinc-${CLUSTER_NAME}-etc-kubernetes:/g" \
     -e "s|CLUSTER_SLICE_PLACEHOLDER|${CLUSTER_SLICE}|g" \
     -e "s|NODE_LIMITS_PLACEHOLDER|${NODE_LIMITS}|g" \
+    -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
     -e "s/kinc-etc-kubernetes-volume.service/kinc-${CLUSTER_NAME}-etc-kubernetes-volume.service/g" \
     runtime/quadlet/kinc-control-plane.container > ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
 
@@ -997,6 +1009,7 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
             -e "s/Volume=kinc-etc-kubernetes:/Volume=${WORKER_CONTAINER}-etc-kubernetes:/g" \
             -e "s|CLUSTER_SLICE_PLACEHOLDER|${CLUSTER_SLICE}|g" \
             -e "s|NODE_LIMITS_PLACEHOLDER|${WORKER_NODE_LIMITS}|g" \
+            -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
             -e "s/kinc-etc-kubernetes-volume.service/${WORKER_CONTAINER}-etc-kubernetes-volume.service/g" \
             runtime/quadlet/kinc-worker.container > ~/.config/containers/systemd/${WORKER_CONTAINER}.container
         if [ -n "$WORKER_NODE_ENV" ]; then

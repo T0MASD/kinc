@@ -144,6 +144,12 @@ jobs:
         run: ./tools/ci-verify-config-drift.sh
         shell: bash
 
+      # No cluster and no /dev/kvm needed - a runner has neither reliably, and
+      # what matters is what these checks SAY when a host is not ready.
+      - name: KubeVirt passthrough is off by default and refuses a bad host
+        run: ./tools/ci-verify-kubevirt-devices.sh
+        shell: bash
+
       - name: Build kinc image
         run: |
           echo "=== Building kinc image with multi-service architecture ==="

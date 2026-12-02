@@ -60,6 +60,18 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=tools/lib-node-limits.sh
 . "$(dirname "$0")/lib-node-limits.sh"
 
+# shellcheck source=tools/lib-virt-devices.sh
+. "$(dirname "$0")/lib-virt-devices.sh"
+# Checked here rather than left to fail at container start, where a missing
+# device is "unit failed to start" and a mis-owned one is nothing at all until
+# a VM tries to launch hours later. Both say which device and what to run.
+if virt_devices_enabled; then
+    virt_devices_check || exit 1
+    virt_modules_check || exit 1
+fi
+VIRT_DEVICES="$(virt_devices_args)"
+
+
 # Antrea builds its datapath on these. A node starts and goes Ready without them,
 # and then every pod scheduled to it fails with
 #
@@ -230,6 +242,7 @@ YAML
         -e "s|WORKER_IP_PLACEHOLDER|${POD_IP}|g" \
         -e "s|CLUSTER_SLICE_PLACEHOLDER|${NET}.slice|g" \
         -e "s|NODE_LIMITS_PLACEHOLDER|${_ROLE_LIMITS}|g" \
+        -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
         runtime/quadlet/kinc-worker.container > "${Q}/${INST}.container"
 
     # The node's own view of what it was given. Without it the kubelet advertises
