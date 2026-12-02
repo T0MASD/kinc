@@ -969,6 +969,60 @@ does the bounding instead, reclaiming at `MemoryHigh` before killing at
 `MemoryMax`; if you run a single node on a dedicated VM, adding a threshold is
 reasonable as long as you know it tracks the VM.
 
+### Sizing the Control Plane
+
+kubeadm gives the control-plane static pods CPU requests and **no memory
+request at all**. A control plane therefore reads to the scheduler as a nearly
+empty node — the components are running and holding memory, but they have
+declared none of it — and work is placed against memory that is already spoken
+for. kinc ships four patches in `/etc/kinc/patches` that close that gap:
+
+| component | request | limit |
+|---|---|---|
+| `kube-apiserver` | 512Mi | none |
+| `etcd` | 128Mi | none |
+| `kube-controller-manager` | 128Mi | none |
+| `kube-scheduler` | 64Mi | none |
+
+They are **floors, not forecasts**: what each component needs to function on a
+small cluster, not what it grows to. A Go process expands into whatever memory
+is available, so a request sized from observed working set inflates it and
+takes capacity away from the nodes that would have scheduled against it.
+
+**None of them sets a limit, and that is deliberate.** Every one of these
+footprints follows what the cluster holds — the API server's watch cache and
+request concurrency, etcd's keyspace and watcher count — none of which exists
+at `kubeadm init` and all of which change afterwards. A limit kinc guessed from
+the size of the node would be a number indexed on the wrong variable: generous
+and meaningless on a large node, and on a small one a kill threshold that fires
+exactly when the cluster is busiest.
+
+A limit is yours to set once you have measured your own cluster. Put the
+numbers in your own patch directory and point `patches.directory` at it in a
+mounted `kubeadm.conf` — a mounted config replaces the baked one whole, these
+defaults included.
+
+Whatever you choose is checked at `kubeadm init`, by
+`kinc-check-pod-resources.sh`, against the allocatable this node actually
+advertises. Two different faults, refused for two different reasons:
+
+- **A memory limit above allocatable** can never be honoured. The node runs out
+  of memory before the container approaches its cgroup, so the kernel OOM-kills
+  the process rather than the cgroup throttling it. This presents as apiservers
+  rotating through unhealthy and every client reporting its own unrelated error
+  — `no route to host`, lost leases, TLS handshake timeouts — none of which
+  names memory.
+- **Requests that total more than allocatable** kill nothing: the kubelet
+  admits a static pod whatever it asks for. It means this node is too small to
+  host a control plane, and every pod the scheduler sends here afterwards lands
+  on memory already committed.
+
+A control plane sized to be exactly a control plane sits just under allocatable
+and passes; only exceeding it refuses. On the every-boot path the same check
+runs in `--warn` mode, because a cluster coming back up should be fixable
+rather than held down.
+
+
 ### Surviving a Restart
 
 A node comes back as the same node. `/etc/kubernetes` is a named volume, so the
