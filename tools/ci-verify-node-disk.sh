@@ -33,6 +33,25 @@ render() {
         "$SCRIPT_PATH >/dev/null 2>&1; if [ -f $DROPIN ]; then cat $DROPIN; else echo ABSENT; fi"
 }
 
+# Read ONE field back out of the rendered drop-in, parsed rather than grepped.
+#
+# yq, not grep: the drop-in is YAML, and asserting on its text ties the test to
+# quoting and key order instead of to the value. `evictionHard."nodefs.available"`
+# is the thing that must be "10%" - whether it was written with quotes, in flow
+# style, or in a different order is not what this test is about. Run inside the
+# image because that is where yq is; the runner is not guaranteed to have it.
+field() {
+    local path="$1"; shift
+    local envs=() a
+    for a in "$@"; do envs+=(-e "$a"); done
+    podman run --rm --entrypoint /bin/bash "${envs[@]}" "$IMAGE" -c \
+        "$SCRIPT_PATH >/dev/null 2>&1; yq eval '${path} // \"MISSING\"' $DROPIN 2>/dev/null || echo MISSING"
+}
+
+want() { # want <description> <expected> <actual>
+    if [ "$3" = "$2" ]; then ok "$1 = $3"; else fail "$1: expected '$2', got '$3'"; fi
+}
+
 # Run the renderer and report only its exit status.
 rc() {
     local envs=() a
@@ -46,30 +65,20 @@ out=$(render)
                       || { fail "nothing set: wrote a drop-in"; printf '%s\n' "$out" | sed 's/^/     /'; }
 
 echo "── eviction thresholds render ──"
-out=$(render 'KINC_NODE_EVICTION_HARD=nodefs.available=10%,imagefs.available=10%,nodefs.inodesFree=5%')
-printf '%s\n' "$out" | sed 's/^/     /'
+EV='KINC_NODE_EVICTION_HARD=nodefs.available=10%,imagefs.available=10%,nodefs.inodesFree=5%'
+render "$EV" | sed 's/^/     /'
 for pair in "nodefs.available 10%" "imagefs.available 10%" "nodefs.inodesFree 5%"; do
     sig=${pair%% *}; val=${pair##* }
-    printf '%s\n' "$out" | grep -qF "${sig}: \"${val}\"" \
-        || fail "eviction: ${sig} did not render as ${val}"
+    want "evictionHard.${sig}" "$val" "$(field ".evictionHard.\"${sig}\"" "$EV")"
 done
-printf '%s\n' "$out" | grep -q "^kind: KubeletConfiguration" || fail "eviction: no kind on the drop-in"
+want "kind" "KubeletConfiguration" "$(field '.kind' "$EV")"
 
 echo "── image GC thresholds render ──"
-out=$(render 'KINC_NODE_IMAGE_GC_HIGH=85' 'KINC_NODE_IMAGE_GC_LOW=70')
-printf '%s\n' "$out" | sed 's/^/     /'
-printf '%s\n' "$out" | grep -q 'imageGCHighThresholdPercent: 85' || fail "image GC: high did not render"
-printf '%s\n' "$out" | grep -q 'imageGCLowThresholdPercent: 70'  || fail "image GC: low did not render"
-
-echo "── what is rendered is valid KubeletConfiguration YAML ──"
-if podman run --rm --entrypoint /bin/bash \
-     -e 'KINC_NODE_EVICTION_HARD=nodefs.available=10%,imagefs.available=10%' \
-     -e KINC_NODE_IMAGE_GC_HIGH=85 -e KINC_NODE_IMAGE_GC_LOW=70 "$IMAGE" -c \
-     "$SCRIPT_PATH >/dev/null 2>&1 && yq eval '.evictionHard.\"nodefs.available\"' $DROPIN | grep -qx '10%'"; then
-    ok "parses, and yq reads the signal back"
-else
-    fail "the rendered drop-in did not parse as YAML, or the signal read back wrong"
-fi
+render KINC_NODE_IMAGE_GC_HIGH=85 KINC_NODE_IMAGE_GC_LOW=70 | sed 's/^/     /'
+want "imageGCHighThresholdPercent" "85" \
+     "$(field '.imageGCHighThresholdPercent' KINC_NODE_IMAGE_GC_HIGH=85 KINC_NODE_IMAGE_GC_LOW=70)"
+want "imageGCLowThresholdPercent" "70" \
+     "$(field '.imageGCLowThresholdPercent' KINC_NODE_IMAGE_GC_HIGH=85 KINC_NODE_IMAGE_GC_LOW=70)"
 
 echo "── refuses what the kubelet would refuse ──"
 rc 'KINC_NODE_EVICTION_HARD=nodfs.available=10%'       && fail "accepted a misspelled signal" || ok "misspelled signal refused"
@@ -79,8 +88,8 @@ rc KINC_NODE_IMAGE_GC_HIGH=70 KINC_NODE_IMAGE_GC_LOW=85 && fail "accepted GC hig
 rc KINC_NODE_IMAGE_GC_HIGH=850                          && fail "accepted a GC percent above 100" || ok "GC percent above 100 refused"
 
 echo "── a quantity is a valid threshold, not just a percentage ──"
-out=$(render 'KINC_NODE_EVICTION_HARD=nodefs.available=2Gi')
-printf '%s\n' "$out" | grep -qF 'nodefs.available: "2Gi"' || fail "a quantity threshold was not rendered"
+want "evictionHard.nodefs.available" "2Gi" \
+     "$(field '.evictionHard."nodefs.available"' 'KINC_NODE_EVICTION_HARD=nodefs.available=2Gi')"
 
 echo "── unsetting removes the render ──"
 # Both runs in one container, so the second genuinely sees the first's file.
