@@ -160,6 +160,7 @@ COPY kinc/etc/systemd/system/kinc-postinit.service /etc/systemd/system/kinc-post
 COPY kinc/etc/systemd/system/kinc-faro-kubeconfig.service /etc/systemd/system/kinc-faro-kubeconfig.service
 COPY kinc/etc/systemd/system/kinc-cgroup-setup.service /etc/systemd/system/kinc-cgroup-setup.service
 COPY kinc/etc/systemd/system/kinc-node-resources.service /etc/systemd/system/kinc-node-resources.service
+COPY kinc/etc/systemd/system/kinc-node-disk.service /etc/systemd/system/kinc-node-disk.service
 COPY kinc/etc/systemd/system/kinc-check-state.service /etc/systemd/system/kinc-check-state.service
 COPY --chmod=0755 kinc/etc/kinc/scripts/* /etc/kinc/scripts/
 COPY kinc/kinc/manifests/ /kinc/manifests/
@@ -250,6 +251,7 @@ RUN echo "Enabling kinc services ..." \
     && systemctl enable kinc-faro-kubeconfig.service \
     && systemctl enable kinc-cgroup-setup.service \
     && systemctl enable kinc-node-resources.service \
+    && systemctl enable kinc-node-disk.service \
     && systemctl enable kinc-check-state.service \
     && echo "kinc services enabled (multi-service architecture)"
 

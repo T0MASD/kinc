@@ -160,6 +160,14 @@ jobs:
         run: ./tools/ci-verify-pod-resources.sh
         shell: bash
 
+      # Needs the image and no cluster. The default-off case is the one worth
+      # guarding hardest: this makes eviction settable, and a default that
+      # quietly changed would turn somebody's full laptop into cluster-wide
+      # eviction.
+      - name: Disk backstop is off by default and refuses what cannot work
+        run: ./tools/ci-verify-node-disk.sh
+        shell: bash
+
       - name: Deploy cluster (baked-in config)
         run: |
           echo "=== Deploying cluster with baked-in configuration ==="
