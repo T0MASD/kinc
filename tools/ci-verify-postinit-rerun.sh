@@ -56,8 +56,10 @@ if ! podman exec "$CP" systemctl restart kinc-postinit.service; then
     podman exec "$CP" journalctl -u kinc-postinit.service --no-pager -n 40 || true
     exit 1
 fi
-podman exec "$CP" test -f /var/lib/kinc-initialized \
-    || { echo "❌ kinc-postinit ran again but wrote no success marker"; exit 1; }
+# -s, not -f: the marker now carries the provisioning id, and an empty one is
+# what an older kinc's `touch` left behind.
+podman exec "$CP" test -s /var/lib/kinc-initialized \
+    || { echo "❌ kinc-postinit ran again but wrote no provisioning id"; exit 1; }
 echo "✅ kinc-postinit succeeded when run again"
 
 kp_after=$(gen daemonset/kube-proxy)

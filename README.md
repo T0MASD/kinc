@@ -464,6 +464,22 @@ Initialization Complete
 Marker: /var/lib/kinc-initialized
 ```
 
+`kinc-postinit` installs objects that belong to the **cluster**, not to a node,
+and it is the only step whose work can go stale without anything saying so.
+`/var` is a volume, so a cluster that is resumed onto a newer image keeps the
+CNI, CoreDNS, kube-proxy's patch, the storage classes and the uploaded kubelet
+ConfigMap that its *first* image installed. The marker therefore records **which**
+provisioning the cluster has, not merely that it has some: it holds the hash of
+the kubeadm config in effect, the manifests under `/kinc/manifests`, and
+`kinc-postinit.sh` itself. A boot whose image would install exactly that exits in
+milliseconds; a boot whose image would install something else re-provisions, which
+is safe because a re-run creates only what is missing and patches only what
+differs. `KINC_POSTINIT_FORCE=1` runs the whole of it regardless.
+
+```bash
+podman exec kinc-default-control-plane /etc/kinc/scripts/kinc-provisioning-id.sh --print
+```
+
 Not a plain `kubeadm init`. kinc drives the phases itself so it can hold the
 scheduler back until `system:kube-scheduler`'s ClusterRoleBindings exist —
 started with everything else, the scheduler comes up before kubeadm has created

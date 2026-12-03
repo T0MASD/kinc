@@ -844,6 +844,14 @@ jobs:
         run: ./tools/ci-verify-postinit-rerun.sh default
         shell: bash
 
+      # And that it runs again at all. The marker it writes used to live on a
+      # volume and gate the unit, so a cluster resumed onto a newer image kept
+      # the manifests and the uploaded kubelet config of the image that first
+      # built it. Now the gate is what the image would install.
+      - name: Verify postinit re-runs when the provisioning changes
+        run: ./tools/ci-verify-provisioning-id.sh default
+        shell: bash
+
       # Last, and before teardown, so every capture above describes a cluster
       # that had not been restarted - and so the thing being tested is the
       # second boot, which no other job reaches. Only here: this is the job

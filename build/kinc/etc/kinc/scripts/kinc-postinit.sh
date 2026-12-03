@@ -17,6 +17,31 @@ POSTINIT_START_TIME=$(date +%s)
 
 log "=== kinc Post-Initialization Starting ==="
 
+# Already provisioned by an image that would install exactly this? Then there is
+# nothing to do, and this exits before it touches the API.
+#
+# The gate used to be ConditionPathExists=!/var/lib/kinc-initialized on the
+# unit, which asks a different question - "has this node ever run postinit" -
+# and gets a stale answer on any cluster that is resumed rather than rebuilt,
+# because /var is a volume. The cluster then keeps the CNI, the storage classes
+# and the uploaded kubelet ConfigMap that its FIRST image installed, however
+# many images it has been through since. See kinc-provisioning-id.sh.
+#
+# Safe to reach this point on every boot because a re-run changes nothing in the
+# cluster: each step below creates only what is missing and patches only what
+# differs (#70, tools/ci-verify-postinit-rerun.sh).
+# KINC_POSTINIT_FORCE=1 runs the whole of it regardless. That is how
+# tools/ci-verify-postinit-rerun.sh still gets a full second run to assert
+# against - without it the check below would make that test vacuous - and it is
+# the way to re-provision a cluster by hand without editing the marker.
+if [ "${KINC_POSTINIT_FORCE:-0}" != "1" ] \
+   && /etc/kinc/scripts/kinc-provisioning-id.sh --is-current; then
+    log "✅ cluster already provisioned by this image's manifests and config"
+    log "   (provisioning id $(/etc/kinc/scripts/kinc-provisioning-id.sh --print))"
+    exit 0
+fi
+
+
 # Set kubeconfig for all kubectl commands
 export KUBECONFIG=/etc/kubernetes/admin.conf
 
