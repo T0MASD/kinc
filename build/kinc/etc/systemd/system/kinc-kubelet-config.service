@@ -1,0 +1,21 @@
+[Unit]
+Description=Render this image's kubelet settings for the kubelet
+Documentation=file:///etc/kinc/scripts/kinc-kubelet-config.sh
+# Before the kubelet, and before kinc-node-resources writes its own drop-in -
+# not because the order of writes matters (the kubelet reads the directory, not
+# the sequence) but so a boot that fails here is visible before anything has
+# started reading half a configuration.
+Before=kubelet.service kinc-node-resources.service
+After=local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/etc/kinc/scripts/kinc-kubelet-config.sh
+# The image ships no sshd, so the serial console is the only channel on which a
+# node that will not come up can say why.
+StandardOutput=journal+console
+StandardError=journal+console
+
+[Install]
+WantedBy=multi-user.target

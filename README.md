@@ -882,6 +882,17 @@ for it. `KINC_NODE_RESERVED_MEMORY` and `KINC_NODE_RESERVED_CPU` default to
 So a node needs to be larger than its reserve, and kinc refuses to start one
 that is not.
 
+**Kubelet settings come from the image on every boot.** A kubelet reads
+`/var/lib/kubelet/config.yaml`, which kubeadm writes once — at init, and at join
+from the uploaded ConfigMap — and `/var` is a volume. So on a cluster that is
+*resumed* rather than rebuilt, every `KubeletConfiguration` value is frozen at
+whatever the first image set, and rebuilding the node does not change it.
+`kinc-kubelet-config.service` therefore renders this image's
+`KubeletConfiguration` into `/etc/kubernetes/kubelet.conf.d` on every boot, where
+`--config-dir` applies it over that file. `kinc-node-resources.service` writes a
+higher-numbered drop-in in the same directory, so what is measured from the
+machine still wins over what the image asks for.
+
 **Processes are not limited at the node.** A node runs CRI-O, the kubelet and
 every pod in one pid namespace, and podman caps a container at 2048 processes
 unless told otherwise — a number a busy node reaches on its own, at which point

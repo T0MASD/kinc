@@ -159,6 +159,7 @@ COPY kinc/etc/systemd/system/kubeadm-init.service /etc/systemd/system/kubeadm-in
 COPY kinc/etc/systemd/system/kinc-postinit.service /etc/systemd/system/kinc-postinit.service
 COPY kinc/etc/systemd/system/kinc-faro-kubeconfig.service /etc/systemd/system/kinc-faro-kubeconfig.service
 COPY kinc/etc/systemd/system/kinc-cgroup-setup.service /etc/systemd/system/kinc-cgroup-setup.service
+COPY kinc/etc/systemd/system/kinc-kubelet-config.service /etc/systemd/system/kinc-kubelet-config.service
 COPY kinc/etc/systemd/system/kinc-node-resources.service /etc/systemd/system/kinc-node-resources.service
 COPY kinc/etc/systemd/system/kinc-node-disk.service /etc/systemd/system/kinc-node-disk.service
 COPY kinc/etc/systemd/system/kinc-check-state.service /etc/systemd/system/kinc-check-state.service
@@ -250,6 +251,7 @@ RUN echo "Enabling kinc services ..." \
     && systemctl enable kinc-postinit.service \
     && systemctl enable kinc-faro-kubeconfig.service \
     && systemctl enable kinc-cgroup-setup.service \
+    && systemctl enable kinc-kubelet-config.service \
     && systemctl enable kinc-node-resources.service \
     && systemctl enable kinc-node-disk.service \
     && systemctl enable kinc-check-state.service \

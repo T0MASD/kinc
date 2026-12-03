@@ -62,7 +62,22 @@ log "✅ Node registered with API server"
 
 # Now complete the kubelet config upload phase that we skipped earlier
 log "Completing kubelet configuration upload..."
-if kubeadm init phase upload-config kubelet --config=/tmp/kubeadm-final.conf; then
+# /tmp/kubeadm-final.conf is written by kinc-preflight.sh, which is gated on
+# /var/lib/kubeadm-initialized, and /tmp is a tmpfs - so on a cluster that comes
+# BACK it does not exist, and this phase has nothing to upload. That used to
+# fall into the warning below, which read like a transient API problem and hid
+# the fact that the ConfigMap simply never changes on a resumed cluster.
+#
+# It does not need to. The ConfigMap is what a node is told when it JOINS; what
+# a kubelet actually runs comes from --config-dir, and
+# kinc-kubelet-config.service renders this image's settings there on every boot.
+# So this is reported as the ordinary thing it is, not as a failure.
+if [[ ! -f /tmp/kubeadm-final.conf ]]; then
+    log "ℹ️  no rendered kubeadm config on this boot - preflight did not run, which is"
+    log "   what a resumed cluster looks like. The kubelet ConfigMap keeps what it has;"
+    log "   this node's kubelet reads the image's settings from"
+    log "   /etc/kubernetes/kubelet.conf.d/10-kinc-image-config.conf either way."
+elif kubeadm init phase upload-config kubelet --config=/tmp/kubeadm-final.conf; then
     log "✅ Kubelet configuration uploaded successfully"
 else
     log "⚠️  Kubelet config upload failed, but node is registered - continuing..."
