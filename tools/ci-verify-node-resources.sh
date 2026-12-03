@@ -116,6 +116,33 @@ for n in $nodes; do
     esac
 done
 
+# --- the image's own kubelet settings reach the kubelet ----------------------
+# Unconditional. /var/lib/kubelet/config.yaml is written once, by kubeadm, and
+# /var is a volume - so on a resumed cluster it is whatever the FIRST image set,
+# and the only path by which a newer image's settings reach a running kubelet is
+# the --config-dir drop-in kinc-kubelet-config.service renders on every boot.
+#
+# Asserted as "the drop-in exists and says what the config says", because the
+# configz checks below prove the VALUES are in effect but not WHY: on a cluster
+# built from scratch they would pass through /var/lib/kubelet/config.yaml alone
+# and go on passing after the mechanism that keeps a resumed cluster correct had
+# been removed.
+dropin=/etc/kubernetes/kubelet.conf.d/10-kinc-image-config.conf
+for n in $nodes; do
+    if ! podman exec "$n" test -s "$dropin"; then
+        fail "${n}: no ${dropin} - a resumed cluster would keep the kubelet settings it was born with"
+        continue
+    fi
+    want=$(podman exec "$n" sh -c '
+        c=/etc/kinc/kubeadm.conf
+        [ -f /etc/kinc/config/kubeadm.conf ] && c=/etc/kinc/config/kubeadm.conf
+        yq eval "select(.kind == \"KubeletConfiguration\") | .imageMaximumGCAge" "$c"' 2>/dev/null)
+    got=$(podman exec "$n" yq eval '.imageMaximumGCAge' "$dropin" 2>/dev/null)
+    [ -n "$want" ] && [ "$want" = "$got" ] \
+        && ok "${n}: the image's kubelet settings are rendered for --config-dir" \
+        || fail "${n}: ${dropin} says imageMaximumGCAge=${got:-nothing}, the image's config says ${want:-nothing}"
+done
+
 # --- image collection by age -------------------------------------------------
 # Also unconditional, and asserted on what each kubelet runs (configz), not on
 # the shipped file, for the same reason as podPidsLimit: kubeadm rewrites it.
