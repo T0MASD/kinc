@@ -11,6 +11,29 @@ HostName=kinc-NODE_NAME_PLACEHOLDER
 
 SecurityLabelType=container_runtime_t
 
+# No pids cap on the node container, and the key is here because leaving it out
+# does not mean "no limit": podman applies its own default of 2048 to the
+# container's cgroup. The node is not one workload - it is CRI-O, the kubelet
+# and every pod scheduled onto it sharing one pid namespace - so 2048 is reached
+# by an ordinary node rather than a runaway one, and what breaks when it is
+# reached is whatever forks next.
+#
+# Measured on a consumer's eight-node cluster: one worker reached 2043 of 2048,
+# and the failures were a thread at a time in unrelated workloads - a log
+# shipper aborting in pthread_create, a git server unable to start a worker, a
+# database losing its connection handler. Another node of the same fleet, whose
+# quadlet this repo's tools/join-host.sh had written, was sitting at 433 of 2048
+# with no cap of its own and no warning that one existed.
+#
+# A node-wide cap is the wrong place for this limit in any case: it bounds CRI-O
+# and the kubelet along with the pods, so reaching it breaks the node rather
+# than the pod that forked. podPidsLimit (4096, in kubeadm.conf) is where the
+# limit belongs, applied per pod sandbox, where the offending container's fork
+# fails alone. Two busy pods inside their own limits already exceed 2048, which
+# is the whole problem. See [Service] below, which declines to set TasksMax for
+# the same reason.
+PidsLimit=-1
+
 
 # Security and privileges (rootless configuration)
 # The full capability set, because the cluster runs privileged pods. Antrea's

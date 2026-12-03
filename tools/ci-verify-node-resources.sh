@@ -97,6 +97,25 @@ for n in $nodes; do
         || fail "${n}: pod pids.max is ${got:-unreadable} at ${pm}, expected ${want_pids} from podPidsLimit"
 done
 
+# --- the node container's own pid cap ----------------------------------------
+# Also unconditional. podman defaults a container to pids_limit=2048, and the
+# node is CRI-O, the kubelet and every pod sharing one pid namespace, so that
+# default is reached by a busy node rather than a broken one - and whatever
+# forks at that moment is what fails. PidsLimit=-1 in the quadlet removes the
+# node-wide cap; podPidsLimit above is where the limit actually belongs.
+#
+# Read at the container's own cgroup root, which a cgroup namespace makes
+# /sys/fs/cgroup from inside. The pod cgroups checked above live below it and
+# carry their own limits, so reading one of those says nothing about this.
+for n in $nodes; do
+    got=$(podman exec "$n" cat /sys/fs/cgroup/pids.max 2>/dev/null)
+    case "$got" in
+        max) ok "${n}: node container has no pid cap of its own" ;;
+        "")  fail "${n}: cannot read /sys/fs/cgroup/pids.max" ;;
+        *)   fail "${n}: node container capped at pids.max=${got} - podman's default would be 2048, and the node shares one pid namespace with every pod on it" ;;
+    esac
+done
+
 # --- image collection by age -------------------------------------------------
 # Also unconditional, and asserted on what each kubelet runs (configz), not on
 # the shipped file, for the same reason as podPidsLimit: kubeadm rewrites it.
