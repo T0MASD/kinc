@@ -864,7 +864,14 @@ for it. `KINC_NODE_RESERVED_MEMORY` and `KINC_NODE_RESERVED_CPU` default to
 `2Gi`/`500m` on a control plane and `1Gi`/`200m` on a worker for that reason.
 
 So a node needs to be larger than its reserve, and kinc refuses to start one
-that is not. **On a 2 CPU / 4G VM a kinc control plane does not fit in 2G**: the
+that is not.
+
+**Processes are not limited at the node.** A node runs CRI-O, the kubelet and
+every pod in one pid namespace, and podman caps a container at 2048 processes
+unless told otherwise — a number a busy node reaches on its own, at which point
+whatever forks next is what fails, anywhere on the node. The quadlets therefore
+set `PidsLimit=-1`, and the limit is applied per pod instead, by the kubelet's
+`podPidsLimit` (4096). Two pods inside their own limits already exceed 2048. **On a 2 CPU / 4G VM a kinc control plane does not fit in 2G**: the
 honest shapes are one node, or an asymmetric split such as 3G for the control
 plane and 1G for a worker.
 
