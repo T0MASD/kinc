@@ -364,7 +364,11 @@ if [ "$MODE" = refresh ]; then
 fi
 for spec in "$@"; do
     NAME="${spec%%:*}"
-    systemctl --user start "${NAME}.service"
+    # The unit is named for the instance, not the node: with KINC_INSTANCE_PREFIX
+    # the file is <prefix><name>.container, so Quadlet makes <prefix><name>.service,
+    # and starting <name>.service started nothing - the node was rendered and
+    # never ran.
+    systemctl --user start "${KINC_INSTANCE_PREFIX:-}${NAME}.service"
 done
 echo "✅ started $# node(s); each joins once preflight has finished"
 
