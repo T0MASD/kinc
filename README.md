@@ -808,10 +808,6 @@ CLUSTER_NAME=myapp ./tools/cleanup.sh
 - Keeps your own `.container.d` drop-ins
 - Reloads systemd
 
-<<<<<<< HEAD
-### Validating a cluster
-CI's own checks run against any cluster you deploy, by name:
-=======
 ### `node-refresh.sh`
 Say which of this host's nodes run a unit older than the current template, and
 bring them up to date.
@@ -840,16 +836,13 @@ every PersistentVolume on it - so it refuses a node that already exists unless
 `KINC_REJOIN=true` says to start it over. `KINC_REFRESH=true` re-renders an
 existing node's unit and touches nothing else.
 
-### `run-validation.sh`
-Run full validation suite (7 clusters). CI does not run it. It deploys
-`CLUSTER_NAME=default` itself, so start with no `default` cluster, and with the
-limits multiple clusters need. Its T3 mounts the host's podman store into the
-node, which [Image Store](#image-store) explains not to do elsewhere:
->>>>>>> origin/main
+### Validating a cluster
+CI's own checks run against any cluster you deploy, by name:
 
 ```bash
 ./tools/ci-verify-init.sh default       # every init service reached its milestone
 ./tools/ci-verify-restart.sh default    # restarts every node, asserts it returns
+./tools/node-refresh.sh                 # every node's unit matches the template
 ```
 
 They are what every CI job runs, so a cluster that passes them has passed what
