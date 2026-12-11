@@ -62,6 +62,8 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 
 # shellcheck source=tools/lib-virt-devices.sh
 . "$(dirname "$0")/lib-virt-devices.sh"
+# shellcheck source=tools/lib-render.sh
+. "$(dirname "$0")/lib-render.sh"
 # Checked here rather than left to fail at container start, where a missing
 # device is "unit failed to start" and a mis-owned one is nothing at all until
 # a VM tries to launch hours later. Both say which device and what to run.
@@ -224,37 +226,13 @@ YAML
         podman volume create "${INST}-${v}" >/dev/null 2>&1 || true
     done
 
-    sed -e "s|kinc-INSTANCE_PLACEHOLDER|${INST}|g" \
-        -e "s|kinc-NODE_NAME_PLACEHOLDER|${NAME}|g" \
-        -e "s|^Image=.*|Image=${IMAGE}|" \
-        -e "s|Volume=kinc-var-data:|Volume=${INST}-var-data:|g" \
-        -e "s|Volume=kinc-etc-kubernetes:|Volume=${INST}-etc-kubernetes:|g" \
-        -e "s|kinc-var-data-volume.service|${INST}-var-data-volume.service|g" \
-        -e "s|kinc-etc-kubernetes-volume.service|${INST}-etc-kubernetes-volume.service|g" \
-        -e "s|WG_VOLUME_PLACEHOLDER|${WG_VOLUME}|g" \
-        -e "s|CA_VOLUME_PLACEHOLDER|${CA_VOLUME}|g" \
-        -e "s|JOIN_DIR_PLACEHOLDER|${STATE}/join|g" \
-        -e "s|JOIN_DROPIN_DIR_PLACEHOLDER|${STATE}/dropins/kubeadm-init|g" \
-        -e "s|POSTINIT_DROPIN_DIR_PLACEHOLDER|${STATE}/dropins/kinc-postinit|g" \
-        -e "s|NETWORK_UNIT_PLACEHOLDER|${NET}|g" \
-        -e "s|STORAGE_VOLUME_PLACEHOLDER|${INST}-storage|g" \
-        -e "s|NODE_STORE_PLACEHOLDER|${INST}-store|g" \
-        -e "s|WORKER_IP_PLACEHOLDER|${POD_IP}|g" \
-        -e "s|CLUSTER_SLICE_PLACEHOLDER|${NET}.slice|g" \
-        -e "s|NODE_LIMITS_PLACEHOLDER|${_ROLE_LIMITS}|g" \
-        -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
-        runtime/quadlet/kinc-worker.container > "${Q}/${INST}.container"
-
     # The node's own view of what it was given. Without it the kubelet advertises
     # the whole machine - every core and every byte - while the cgroup above caps
     # it, so the scheduler places against a figure the node cannot honour.
     # deploy.sh has always done this for the nodes it creates; until now a node
     # joined from elsewhere got the ceilings and not the reserves, which is the
     # worse half to have on its own.
-    if [ -n "$_ROLE_ENV" ]; then
-        sed -i "/^Environment=KUBECONFIG/a ${_ROLE_ENV%\\n}" "${Q}/${INST}.container"
-    fi
-
+    NODE_ENV=""
     # A control plane joining an audited cluster has to be able to audit.
     #
     # The audit flags live in the cluster's ClusterConfiguration, so kubeadm
@@ -269,16 +247,42 @@ YAML
     # on a TLS bootstrap that cannot complete, and nothing in that message
     # mentions audit.
     if [ "$ROLE" = "control-plane" ] && [ -n "${KINC_AUDIT_RESOURCES:-}" ]; then
-        sed -i "/^Environment=KUBECONFIG/a Environment=KINC_AUDIT_RESOURCES=${KINC_AUDIT_RESOURCES}" \
-            "${Q}/${INST}.container"
+        NODE_ENV+="Environment=KINC_AUDIT_RESOURCES=${KINC_AUDIT_RESOURCES}"$'\n'
     fi
+    NODE_ENV+="$(printf '%b' "$_ROLE_ENV")"
 
-    # The cluster's config volume belongs to the machine that built the cluster.
-    # Here it would be an empty volume mounted read-only, and preflight fails
-    # copying the baked-in config into it. Without the mount preflight uses the
-    # image's own writable /etc/kinc/config, which is all a joining node needs:
-    # it reads join.conf, not the cluster's kubeadm.conf.
-    sed -i "\|/etc/kinc/config|d;s/ *${INST}-config-volume.service//g" "${Q}/${INST}.container"
+    # No config volume, and so no wait on one. The cluster's config volume
+    # belongs to the machine that built the cluster; here it would be an empty
+    # volume mounted read-only, and preflight fails copying the baked-in config
+    # into it. Without the mount preflight uses the image's own writable
+    # /etc/kinc/config, which is all a joining node needs: it reads join.conf,
+    # not the cluster's kubeadm.conf.
+    if [ "$ROLE" = "control-plane" ]; then _ROLE_NAME="Control Plane"; else _ROLE_NAME="Worker Node"; fi
+    render runtime/quadlet/kinc-node.container "${Q}/${INST}.container" \
+        "NODE_ROLE_PLACEHOLDER=${_ROLE_NAME}" \
+        "UNIT_DEPS_PLACEHOLDER=${INST}-var-data-volume.service" \
+        "IMAGE_PLACEHOLDER=${IMAGE}" \
+        "NODE_CONTAINER_PLACEHOLDER=${NAME}" \
+        "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+        "VAR_DATA_VOLUME_PLACEHOLDER=${INST}-var-data" \
+        "ETC_KUBERNETES_VOLUME_PLACEHOLDER=${INST}-etc-kubernetes" \
+        "CONFIG_MOUNT_PLACEHOLDER=" \
+        "ROLE_MOUNTS_PLACEHOLDER=Volume=${STATE}/join:/etc/kinc/join:ro,Z
+Volume=${STATE}/dropins/kubeadm-init:/etc/systemd/system/kubeadm-init.service.d:ro,Z
+Volume=${STATE}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.service.d:ro,Z" \
+        "NODE_STORE_PLACEHOLDER=${INST}-store" \
+        "STORAGE_VOLUME_PLACEHOLDER=${INST}-storage" \
+        "WG_VOLUME_PLACEHOLDER=${WG_VOLUME}" \
+        "JOIN_CA_MOUNT_PLACEHOLDER=${CA_VOLUME}" \
+        "ADVERTISE_VOLUME_PLACEHOLDER=" \
+        "EXTRA_SANS_VOLUME_PLACEHOLDER=" \
+        "PUBLISH_PLACEHOLDER=" \
+        "NETWORK_UNIT_PLACEHOLDER=${NET}" \
+        "NODE_IP_PLACEHOLDER=${POD_IP}" \
+        "NODE_ENV_PLACEHOLDER=${NODE_ENV}" \
+        "CLUSTER_SLICE_PLACEHOLDER=${NET}.slice" \
+        "NODE_LIMITS_PLACEHOLDER=$(printf '%b' "$_ROLE_LIMITS")" \
+        || exit 1
 
     echo "  ${NAME}: ${ROLE}, address ${NODE_ADDR}, podman ${POD_IP}"
 done

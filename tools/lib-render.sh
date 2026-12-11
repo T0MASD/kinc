@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Renders kinc's templates, and refuses to write one with anything left unfilled.
+#
+# Shared by deploy.sh and join-host.sh so that every node is rendered by the same
+# code from the same template. Each tool used to render its own copy with its own
+# sed, and the copies drifted: deploy.sh's worker render never set Image=, so a
+# worker ran the template's image beside a control plane on KINC_IMAGE, and
+# nothing failed (#82).
+#
+# Values are substituted with bash, not sed, so a value can carry any character
+# - a path with |, a list with &, several lines - without being read as syntax.
+#
+# shellcheck shell=bash
+
+# render <template> <output> NAME=value...
+#
+# Every NAME is substituted everywhere it appears, longest name first so one is
+# never replaced inside another. Nothing is written, and the cause is named,
+# when a NAME is not in the template or a *_PLACEHOLDER is left over afterwards:
+# a placeholder written out verbatim is not valid in any unit, and fails far
+# from the render that missed it.
+render() {
+    local tpl="$1" out="$2" s kv name left
+    shift 2
+    local -A val=()
+    for kv in "$@"; do val["${kv%%=*}"]="${kv#*=}"; done
+    s=$(<"$tpl") || return 1
+    # A value for a name the template does not carry is dropped without a word:
+    # whatever it held - a mount, a port, a limit - is simply absent from the
+    # unit. That is the quieter failure, so it is refused like a leftover.
+    for name in "${!val[@]}"; do
+        [[ "$s" == *"$name"* ]] && continue
+        echo "❌ $(basename "$tpl") has no ${name} - ${out} not written" >&2
+        return 1
+    done
+    while IFS= read -r name; do
+        s=${s//"$name"/"${val[$name]}"}
+    done < <(for name in "${!val[@]}"; do printf '%s %s\n' "${#name}" "$name"; done \
+             | sort -k1,1nr | cut -d' ' -f2)
+    left=$(grep -oE '[A-Z][A-Z0-9_]*_PLACEHOLDER' <<<"$s" | sort -u | tr '\n' ' ')
+    if [ -n "$left" ]; then
+        echo "❌ $(basename "$tpl"): nothing filled in ${left}- ${out} not written" >&2
+        return 1
+    fi
+    printf '%s\n' "$s" > "$out"
+}

@@ -36,8 +36,8 @@ done
 # CA_VOLUME_PLACEHOLDER. The shared material never mounted, kubeadm minted a CA
 # of its own, and the failure surfaced minutes later as a TLS error against the
 # cluster it was joining.
-for ph in $(grep -ohE '\|[A-Z_0-9]+_PLACEHOLDER\|' $SUBSTITUTERS 2>/dev/null \
-            | tr -d '|' | sort -u); do
+for ph in $(grep -ohE '(\|[A-Z_0-9]+_PLACEHOLDER\||"[A-Z_0-9]+_PLACEHOLDER=)' $SUBSTITUTERS 2>/dev/null \
+            | tr -d '|"=' | sort -u); do
     if grep -qh -- "$ph" $TEMPLATES 2>/dev/null; then
         echo "✅ ${ph} has a template that carries it"
     else

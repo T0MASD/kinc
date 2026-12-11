@@ -39,8 +39,8 @@ done
 [ "$(grep -o -- '--device' <<<"$args" | wc -l)" -eq 3 ] \
     && ok "exactly three devices" || fail "expected three --device arguments"
 
-echo "── the quadlets carry the placeholder, and it substitutes away ──"
-for q in runtime/quadlet/kinc-control-plane.container runtime/quadlet/kinc-worker.container; do
+echo "── the node template carries the placeholder, and it substitutes away ──"
+for q in runtime/quadlet/kinc-node.container; do
     grep -q 'VIRT_DEVICES_PLACEHOLDER' "$q" || fail "${q}: no VIRT_DEVICES_PLACEHOLDER"
     # Rendered with the flag off, the line must be a clean PodmanArgs with no
     # placeholder left behind - a leftover would reach podman as a literal
@@ -51,7 +51,7 @@ for q in runtime/quadlet/kinc-control-plane.container runtime/quadlet/kinc-worke
     rendered_on=$(sed "s|VIRT_DEVICES_PLACEHOLDER|${args}|g" "$q" | grep '^PodmanArgs=')
     grep -q -- '--device /dev/kvm' <<<"$rendered_on" || fail "${q}: devices did not substitute in"
 done
-ok "both quadlets substitute cleanly on and off"
+ok "the node template substitutes cleanly on and off"
 
 # The bug this exists to catch, found the expensive way: deploy.sh renders the
 # worker quadlet in a DIFFERENT sed block from the control plane, and adding
@@ -59,21 +59,25 @@ ok "both quadlets substitute cleanly on and off"
 # unit, where podman took it as a literal argument. Every job that deployed a
 # worker failed; the three that did not, passed.
 #
-# So this does not check a substitution in isolation - it checks that every
-# site which renders a quadlet performs it. A new render site added later is
-# caught here rather than by five red jobs.
-echo "── every quadlet rendering site substitutes the placeholder ──"
+# Every node is now rendered from one template by tools/lib-render.sh, which
+# refuses to write a unit with a placeholder left in it, so that failure cannot
+# reach podman any more. This still checks every render site passes the
+# devices, and that none renders anything but the one template - a second
+# template is how the two renders drifted in the first place.
+echo "── every node rendering site uses the one template and passes the devices ──"
 sites=0; covered=0
 while IFS=: read -r f line _; do
     [ -n "${f:-}" ] || continue
     sites=$(( sites + 1 ))
-    start=$(( line > 45 ? line - 45 : 1 ))
-    if sed -n "${start},${line}p" "$f" | grep -q 'VIRT_DEVICES_PLACEHOLDER'; then
+    if sed -n "${line},$(( line + 40 ))p" "$f" | grep -q 'VIRT_DEVICES_PLACEHOLDER='; then
         covered=$(( covered + 1 ))
     else
-        fail "${f}:${line} renders a quadlet without substituting VIRT_DEVICES_PLACEHOLDER"
+        fail "${f}:${line} renders a node without passing VIRT_DEVICES_PLACEHOLDER"
     fi
-done < <(grep -n 'runtime/quadlet/kinc-.*\.container' tools/deploy.sh tools/join-host.sh)
+done < <(grep -n 'runtime/quadlet/kinc-node\.container' tools/deploy.sh tools/join-host.sh)
+others=$(grep -n 'runtime/quadlet/kinc-[a-z-]*\.container' tools/deploy.sh tools/join-host.sh \
+         | grep -v 'kinc-node\.container' || true)
+[ -z "$others" ] || fail "a node rendered from another template: ${others}"
 [ "$sites" -gt 0 ] || fail "found no quadlet rendering sites - has the layout changed?"
 [ "$sites" -eq "$covered" ] && ok "all ${sites} rendering sites substitute" \
                             || fail "only ${covered} of ${sites} rendering sites substitute"

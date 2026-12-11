@@ -143,6 +143,10 @@ jobs:
         run: ./tools/ci-verify-placeholders.sh
         shell: bash
 
+      - name: The node renderer refuses anything left unfilled
+        run: ./tools/ci-verify-render.sh
+        shell: bash
+
       # No cluster and no /dev/kvm needed - a runner has neither reliably, and
       # what matters is what these checks SAY when a host is not ready.
       - name: KubeVirt passthrough is off by default and refuses a bad host
