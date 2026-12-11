@@ -808,8 +808,44 @@ CLUSTER_NAME=myapp ./tools/cleanup.sh
 - Keeps your own `.container.d` drop-ins
 - Reloads systemd
 
+<<<<<<< HEAD
 ### Validating a cluster
 CI's own checks run against any cluster you deploy, by name:
+=======
+### `node-refresh.sh`
+Say which of this host's nodes run a unit older than the current template, and
+bring them up to date.
+
+A node's unit (`~/.config/containers/systemd/<node>.container`) is written when
+the node is created, and a later fix to the template does not reach it on its
+own. `deploy.sh` and `join-host.sh` record what each unit was rendered from;
+this renders every recorded node again from the template in this checkout and
+compares:
+
+```bash
+./tools/node-refresh.sh            # report; exits 1 if any node is behind
+./tools/node-refresh.sh --apply    # write the new units and reload systemd
+```
+
+It never restarts a node - a unit takes effect when its node restarts, which
+bounces everything on it - and prints the commands instead. A node rendered
+before kinc recorded its inputs is listed rather than guessed at: re-render it
+once with the tool that made it (a `deploy.sh` resume, or
+`KINC_REFRESH=true ./tools/join-host.sh` with its original arguments and
+`KINC_*` settings) and it is covered from then on.
+
+**Do not re-run `join-host.sh` on a node that exists.** Joining stops the node
+and deletes its state and its volumes - etcd's data on a control plane, and
+every PersistentVolume on it - so it refuses a node that already exists unless
+`KINC_REJOIN=true` says to start it over. `KINC_REFRESH=true` re-renders an
+existing node's unit and touches nothing else.
+
+### `run-validation.sh`
+Run full validation suite (7 clusters). CI does not run it. It deploys
+`CLUSTER_NAME=default` itself, so start with no `default` cluster, and with the
+limits multiple clusters need. Its T3 mounts the host's podman store into the
+node, which [Image Store](#image-store) explains not to do elsewhere:
+>>>>>>> origin/main
 
 ```bash
 ./tools/ci-verify-init.sh default       # every init service reached its milestone
@@ -920,6 +956,16 @@ KINC_AUDIT_RESOURCES="/pods,fleet.example.com/widgets" ./tools/deploy.sh
 Each entry is `<group>/<resource>`; the core group is empty, so `/pods`. It
 takes effect when a cluster is created: passing it to a `deploy.sh` that
 resumes an existing cluster changes nothing.
+
+To audit exactly the resources Faro watches, derive the list from Faro's
+config. That needs mikefarah's yq v4 - Fedora's `yq` package; Debian and
+Ubuntu's `yq` is a different program, which the script refuses by name.
+Assign and export separately, so a failure stops here instead of leaving
+the variable empty and the cluster unaudited:
+
+```bash
+KINC_AUDIT_RESOURCES="$(./tools/faro-audit-resources.sh)" && export KINC_AUDIT_RESOURCES
+```
 
 **Why both, and what each answers:**
 

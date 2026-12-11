@@ -19,6 +19,18 @@ IMAGE_NAME="${KINC_IMAGE:-localhost/kinc/node:v1.37.4}"
 echo "📁 Working directory: $SCRIPT_DIR"
 echo "🏷️  Cluster name: $CLUSTER_NAME"
 echo "🏷️  Using image: $IMAGE_NAME"
+
+# The tunnel listens on 51820, and that is not a setting. KINC_WG_PORT used to
+# move only the port published on the host: WireGuard in the node still listened
+# on 51820 (the variable never reached it), and kinc-tunnel-mesh.py writes 51820
+# into every peer's endpoint, so a different value published a port nothing
+# answered on and the tunnel carried nothing. Refused rather than ignored, so a
+# value someone set is not silently overruled.
+if [ -n "${KINC_WG_PORT:-}" ] && [ "${KINC_WG_PORT}" != 51820 ]; then
+    echo "❌ KINC_WG_PORT=${KINC_WG_PORT}: the tunnel port is 51820 and cannot be changed."
+    echo "   The node listens on 51820 and every peer dials 51820; unset KINC_WG_PORT."
+    exit 1
+fi
 echo ""
 
 # ===========================================================================
@@ -149,7 +161,9 @@ done
 if [ -n "$missing_modules" ]; then
   echo "❌ Kernel modules not available:$missing_modules"
   echo "   Antrea's datapath needs them, and a rootless container cannot load them"
-  echo "   To fix: sudo modprobe$missing_modules"
+  # -a: without it modprobe loads the first name and passes the rest to it as
+  # module parameters, so with both missing the hint loaded only openvswitch.
+  echo "   To fix: sudo modprobe -a$missing_modules"
   echo "   Persist: printf 'openvswitch\\ngeneve\\n' | sudo tee /etc/modules-load.d/kinc.conf"
   [ "${KINC_SKIP_SYSCTL_CHECKS:-false}" != "true" ] && exit 1
 else
@@ -629,7 +643,7 @@ WG_PUBLISH=""
 ADVERTISE_VOLUME=""
 if [ -n "${KINC_WG_DIR:-}" ]; then
     WG_VOLUME="Volume=${KINC_WG_DIR}:/etc/kinc/wg:ro,Z"
-    WG_PUBLISH="PublishPort=0.0.0.0:${KINC_WG_PORT:-51820}:${KINC_WG_PORT:-51820}/udp"
+    WG_PUBLISH="PublishPort=0.0.0.0:51820:51820/udp"
 fi
 if [ -n "${KINC_ADVERTISE:-}" ]; then
     ADVERTISE_VOLUME="Volume=${KINC_ADVERTISE}:/etc/kinc/advertise-addr:ro,Z"
@@ -660,7 +674,8 @@ CP_ENV+="$(printf '%b' "$NODE_ENV")"
 CP_PUBLISH="PublishPort=${API_BIND}:${CLUSTER_PORT}:6443/tcp"
 [ -n "$WG_PUBLISH" ] && CP_PUBLISH+=$'\n'"$WG_PUBLISH"
 
-render runtime/quadlet/kinc-node.container \
+render_node "${STATE_DIR}/units/kinc-${CLUSTER_NAME}-control-plane.render" \
+    runtime/quadlet/kinc-node.container \
     ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container \
     "NODE_ROLE_PLACEHOLDER=Control Plane" \
     "UNIT_DEPS_PLACEHOLDER=kinc-${CLUSTER_NAME}-var-data-volume.service${CONFIG_DEP}" \
@@ -992,7 +1007,8 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
         # cannot be given less of what was asked for - #82 was a worker render
         # that never set Image=, and the renderer now refuses to write a unit
         # with anything left unfilled.
-        render runtime/quadlet/kinc-node.container \
+        render_node "${STATE_DIR}/units/${WORKER_CONTAINER}.render" \
+            runtime/quadlet/kinc-node.container \
             ~/.config/containers/systemd/${WORKER_CONTAINER}.container \
             "NODE_ROLE_PLACEHOLDER=Worker Node" \
             "UNIT_DEPS_PLACEHOLDER=${WORKER_CONTAINER}-var-data-volume.service${CONFIG_DEP}" \

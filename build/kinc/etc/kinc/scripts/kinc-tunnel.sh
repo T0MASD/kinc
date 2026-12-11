@@ -32,7 +32,10 @@ ip link show wg0 >/dev/null 2>&1 || ip link add wg0 type wireguard
 # And a node whose key did not load stops here. Before, wg0 still came up with
 # its address and peers, listened on a random port, never completed a handshake,
 # and the join waited forever on an API it could not reach.
-WG_PORT="${KINC_WG_PORT:-51820}"
+#
+# The port is fixed: deploy.sh publishes 51820 and kinc-tunnel-mesh.py writes it into every
+# peer's endpoint.
+WG_PORT=51820
 wg set wg0 private-key <(cat /etc/kinc/wg/private) listen-port "$WG_PORT" \
     && [[ "$(wg show wg0 listen-port)" == "$WG_PORT" && "$(wg show wg0 private-key)" != "(none)" ]] \
     || { log "❌ wg0 has no private key or is not listening on ${WG_PORT}: the tunnel cannot carry anything"; exit 1; }

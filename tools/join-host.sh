@@ -41,9 +41,17 @@
 # Joining a control plane to a cluster that audits: pass the same
 # KINC_AUDIT_RESOURCES the cluster was created with. The flags come from the
 # cluster's own config, but the policy file they name is written per node.
+#
+# A node that already exists is refused: joining stops it and deletes its state
+# and volumes. To bring an existing node's unit up to date with the template,
+# use tools/node-refresh.sh, or for a node joined before kinc recorded its
+# inputs, KINC_REFRESH=true with this node's original arguments and KINC_*
+# settings - it re-renders the unit and touches nothing else. KINC_REJOIN=true
+# really starts the node over.
 set -euo pipefail
 
 [ $# -ge 4 ] || { sed -n '2,43p' "$0" | sed 's/^# \?//'; exit 1; }
+ARGS=("$@")    # as given, for the commands a refusal suggests
 CP_ADDR="$1"; CA_HASH="$2"; SUBNET="$3"; shift 3
 
 IMAGE="${KINC_IMAGE:-localhost/kinc/node:v1.37.4}"
@@ -115,6 +123,41 @@ _have=$(podman network inspect "$NET" --format '{{index .Options "mtu"}}' 2>/dev
 mkdir -p "$Q"
 cd "$REPO"
 
+# Joining a node that already exists wipes it: the block below stops it and
+# deletes its state and its volumes - etcd's data on a control plane, and every
+# PersistentVolume on it. That is right for a node being created and nothing
+# else, and running this again is the obvious thing to try when a template fix
+# needs to reach a node (#87). So an existing node is refused unless one of:
+#   KINC_REFRESH=true  re-render its unit from the current template, and leave
+#                      everything else - state, volumes, the running node - alone
+#   KINC_REJOIN=true   really start it over
+# Checked for every node before any is touched, so a refusal on the third node
+# does not come after the first two were wiped.
+MODE=join
+if [ "${KINC_REFRESH:-false}" = true ] && [ "${KINC_REJOIN:-false}" = true ]; then
+    echo "❌ KINC_REFRESH and KINC_REJOIN ask for opposite things; set one"
+    exit 1
+fi
+[ "${KINC_REFRESH:-false}" = true ] && MODE=refresh
+for spec in "$@"; do
+    _n="${spec%%:*}"
+    _inst="${KINC_INSTANCE_PREFIX:-}${_n}"
+    if [ "$MODE" = refresh ]; then
+        [ -e "${Q}/${_inst}.container" ] || {
+            echo "❌ ${_n}: KINC_REFRESH re-renders a node that exists, and ${_inst} does not on this host"
+            exit 1; }
+    elif [ -e "${Q}/${_inst}.container" ] && [ "${KINC_REJOIN:-false}" != true ]; then
+        echo "❌ ${_n}: ${_inst} already exists on this host, and joining it again would wipe it."
+        echo "   It would stop the node and delete its state and its volumes - etcd's data on a"
+        echo "   control plane, and every PersistentVolume on it."
+        echo "   To pick up a template change and nothing else:  tools/node-refresh.sh --apply"
+        echo "   (a node joined before kinc recorded its inputs:  KINC_REFRESH=true $0 ${ARGS[*]}"
+        echo "    with every KINC_* setting it was joined with)"
+        echo "   To really start this node over:                  KINC_REJOIN=true $0 ${ARGS[*]}"
+        exit 1
+    fi
+done
+
 for spec in "$@"; do
     IFS=: read -r NAME NODE_ADDR POD_IP ROLE <<<"$spec"
     ROLE="${ROLE:-worker}"
@@ -179,52 +222,56 @@ for spec in "$@"; do
         SKIP_PHASES="preflight,control-plane-prepare/download-certs"
     fi
 
-    systemctl --user stop "${INST}.service" 2>/dev/null || true
-    rm -rf "$STATE"
-    mkdir -p "${STATE}/join" "${STATE}/dropins/kubeadm-init" "${STATE}/dropins/kinc-postinit"
-    sed "s|JOIN_SKIP_PHASES_PLACEHOLDER|${SKIP_PHASES}|" \
-        runtime/config/dropins/join.conf > "${STATE}/dropins/kubeadm-init/join.conf"
-    # The postinit drop-in is role-specific. Both roles skip the cluster-scoped
-    # manifests, but a joining control plane still has to drop the taint kubeadm
-    # gave it - see runtime/config/dropins/postinit-control-plane.conf. Giving
-    # every role the worker drop-in is what left joined control planes tainted.
-    if [ "$ROLE" = "control-plane" ]; then
-        cp runtime/config/dropins/postinit-control-plane.conf "${STATE}/dropins/kinc-postinit/postinit.conf"
-    else
-        cp runtime/config/dropins/postinit.conf "${STATE}/dropins/kinc-postinit/postinit.conf"
-    fi
+    # Creating the node. A refresh skips all of it: the node already has its
+    # state, its join config and its volumes, and keeps them.
+    if [ "$MODE" = join ]; then
+        systemctl --user stop "${INST}.service" 2>/dev/null || true
+        rm -rf "$STATE"
+        mkdir -p "${STATE}/join" "${STATE}/dropins/kubeadm-init" "${STATE}/dropins/kinc-postinit"
+        sed "s|JOIN_SKIP_PHASES_PLACEHOLDER|${SKIP_PHASES}|" \
+            runtime/config/dropins/join.conf > "${STATE}/dropins/kubeadm-init/join.conf"
+        # The postinit drop-in is role-specific. Both roles skip the cluster-scoped
+        # manifests, but a joining control plane still has to drop the taint kubeadm
+        # gave it - see runtime/config/dropins/postinit-control-plane.conf. Giving
+        # every role the worker drop-in is what left joined control planes tainted.
+        if [ "$ROLE" = "control-plane" ]; then
+            cp runtime/config/dropins/postinit-control-plane.conf "${STATE}/dropins/kinc-postinit/postinit.conf"
+        else
+            cp runtime/config/dropins/postinit.conf "${STATE}/dropins/kinc-postinit/postinit.conf"
+        fi
 
-    sed -e "s|CONTROL_PLANE_ENDPOINT_PLACEHOLDER|${CP_ADDR}:6443|g" \
-        -e "s|CA_HASH_PLACEHOLDER|${CA_HASH}|g" \
-        -e "s|CONTAINER_IP_PLACEHOLDER|${NODE_ADDR}|g" \
-        runtime/config/join.conf > "${STATE}/join/join.conf"
+        sed -e "s|CONTROL_PLANE_ENDPOINT_PLACEHOLDER|${CP_ADDR}:6443|g" \
+            -e "s|CA_HASH_PLACEHOLDER|${CA_HASH}|g" \
+            -e "s|CONTAINER_IP_PLACEHOLDER|${NODE_ADDR}|g" \
+            runtime/config/join.conf > "${STATE}/join/join.conf"
 
-    # What makes this a control-plane join rather than a worker one. Appended
-    # rather than templated: the rest of the config is the same document a
-    # worker uses, and a second template would be one more thing to keep in
-    # step with it.
-    if [ "$ROLE" = "control-plane" ]; then
-        cat >> "${STATE}/join/join.conf" <<YAML
+        # What makes this a control-plane join rather than a worker one. Appended
+        # rather than templated: the rest of the config is the same document a
+        # worker uses, and a second template would be one more thing to keep in
+        # step with it.
+        if [ "$ROLE" = "control-plane" ]; then
+            cat >> "${STATE}/join/join.conf" <<YAML
 controlPlane:
   localAPIEndpoint:
     advertiseAddress: ${NODE_ADDR}
     bindPort: 6443
 YAML
-    fi
+        fi
 
-    # Replace this node's volumes rather than reusing them. A node that joined
-    # before left /var/lib/kubeadm-initialized behind, and preflight is
-    # ConditionPathExists=!that - so reusing the volume skips preflight, skips
-    # the join with it, and the node simply never appears. The unit is active,
-    # nothing restarts and nothing is logged as an error, which makes it look
-    # like a slow join rather than a node that will never arrive.
-    #
-    # This is the same thing rm -rf on the host-side state above is doing: the
-    # node is being created, so it starts from nothing.
-    for v in var-data etc-kubernetes store storage; do
-        podman volume rm -f "${INST}-${v}" >/dev/null 2>&1 || true
-        podman volume create "${INST}-${v}" >/dev/null 2>&1 || true
-    done
+        # Replace this node's volumes rather than reusing them. A node that joined
+        # before left /var/lib/kubeadm-initialized behind, and preflight is
+        # ConditionPathExists=!that - so reusing the volume skips preflight, skips
+        # the join with it, and the node simply never appears. The unit is active,
+        # nothing restarts and nothing is logged as an error, which makes it look
+        # like a slow join rather than a node that will never arrive.
+        #
+        # This is the same thing rm -rf on the host-side state above is doing: the
+        # node is being created, so it starts from nothing.
+        for v in var-data etc-kubernetes store storage; do
+            podman volume rm -f "${INST}-${v}" >/dev/null 2>&1 || true
+            podman volume create "${INST}-${v}" >/dev/null 2>&1 || true
+        done
+    fi
 
     # The node's own view of what it was given. Without it the kubelet advertises
     # the whole machine - every core and every byte - while the cgroup above caps
@@ -258,7 +305,16 @@ YAML
     # /etc/kinc/config, which is all a joining node needs: it reads join.conf,
     # not the cluster's kubeadm.conf.
     if [ "$ROLE" = "control-plane" ]; then _ROLE_NAME="Control Plane"; else _ROLE_NAME="Worker Node"; fi
-    render runtime/quadlet/kinc-node.container "${Q}/${INST}.container" \
+    # A refresh renders from what it is given now. Keep what the node was last
+    # rendered from, to say below if that differs - a KINC_* setting missing
+    # from the refresh would otherwise drop out of the unit without a word.
+    _prev=""
+    if [ "$MODE" = refresh ] && [ -f "${STATE}/units/${INST}.render" ]; then
+        _prev=$(mktemp)
+        cp "${STATE}/units/${INST}.render" "$_prev"
+    fi
+    render_node "${STATE}/units/${INST}.render" \
+        runtime/quadlet/kinc-node.container "${Q}/${INST}.container" \
         "NODE_ROLE_PLACEHOLDER=${_ROLE_NAME}" \
         "UNIT_DEPS_PLACEHOLDER=${INST}-var-data-volume.service" \
         "IMAGE_PLACEHOLDER=${IMAGE}" \
@@ -284,13 +340,35 @@ Volume=${STATE}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.service.
         "NODE_LIMITS_PLACEHOLDER=$(printf '%b' "$_ROLE_LIMITS")" \
         || exit 1
 
+    if [ -n "$_prev" ]; then
+        if ! cmp -s "$_prev" "${STATE}/units/${INST}.render"; then
+            echo "  ⚠️  ${NAME}: rendered from different values than it was last rendered from:"
+            diff <(tr '\0' '\n' < "$_prev" | grep '_PLACEHOLDER=') \
+                 <(tr '\0' '\n' < "${STATE}/units/${INST}.render" | grep '_PLACEHOLDER=') \
+                | grep '^[<>]' | sed -e 's/^</     was:/' -e 's/^>/     now:/' || true
+            echo "     If that was not meant, run this again with the node's original KINC_* settings."
+        fi
+        rm -f "$_prev"
+    fi
     echo "  ${NAME}: ${ROLE}, address ${NODE_ADDR}, podman ${POD_IP}"
 done
 
 systemctl --user daemon-reload
+if [ "$MODE" = refresh ]; then
+    echo "✅ re-rendered $# node unit(s); nothing was stopped, started or deleted."
+    echo "   A unit takes effect when its node restarts, which bounces the node:"
+    for spec in "$@"; do
+        echo "     systemctl --user restart ${KINC_INSTANCE_PREFIX:-}${spec%%:*}.service"
+    done
+    exit 0
+fi
 for spec in "$@"; do
     NAME="${spec%%:*}"
-    systemctl --user start "${NAME}.service"
+    # The unit is named for the instance, not the node: with KINC_INSTANCE_PREFIX
+    # the file is <prefix><name>.container, so Quadlet makes <prefix><name>.service,
+    # and starting <name>.service started nothing - the node was rendered and
+    # never ran.
+    systemctl --user start "${KINC_INSTANCE_PREFIX:-}${NAME}.service"
 done
 echo "✅ started $# node(s); each joins once preflight has finished"
 

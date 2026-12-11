@@ -2,10 +2,16 @@
 # Asserts that two node containers on the SAME machine carry pod traffic over
 # the tunnel rather than delivering it locally.
 #
-# ci-verify-crossnode.sh proves the cross-machine path. This is the case it
-# never reaches, and the one that fails if peering is hub-and-spoke: a node's
-# identity is its tunnel address, so two nodes sharing a machine still have to
-# reach each other through wg0, and WireGuard does not relay between peers.
+# This is the case that fails if peering is hub-and-spoke: a node's identity is
+# its tunnel address, so two nodes sharing a machine still have to reach each
+# other through wg0, and WireGuard does not relay between peers.
+#
+# ci-verify-crossnode.sh proves the same thing when both its nodes share a
+# machine - CI's tunnel job runs it that way, and its traceflow reports the
+# tunnel address. On a cluster that spans machines it cannot: the scheduler puts
+# its pods either side of whatever boundary it likes, so the same-machine pair
+# has to be named, which is what this takes. An operator check; CI has one
+# machine.
 #
 # Usage: ci-verify-samemachine.sh <node-a> <node-b>
 set -uo pipefail
