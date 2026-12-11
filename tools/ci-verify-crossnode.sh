@@ -57,13 +57,28 @@ echo "✅ xnode-server on ${server_node}, xnode-client on ${client_node}"
 # the same result as on two.
 # The exec's own status is kept, so a failed request is reported as a failed
 # request rather than as an empty body.
-if ! raw=$(kubectl -n "$NS" exec xnode-client -- \
-           sh -c 'wget -qO- --timeout=15 http://xnode-service:8080/hostname' 2>&1); then
-  echo "❌ cross-node request could not be made: ${raw}"
-  kubectl -n "$NS" get endpointslices -l kubernetes.io/service-name=xnode-service \
-    -o json | jq -r '[.items[].endpoints[]? | {addresses, node: .nodeName}] | if length == 0 then "no endpoints" else . end'
-  exit 1
-fi
+#
+# Retried, a bounded number of times, when the request cannot be made at all.
+# Both pods being Ready does not mean the client's node has programmed the
+# Service yet: its kube-proxy does that a few seconds later, and a request in
+# between is rejected - "Connection refused" against the ClusterIP while the
+# endpoint exists. One request sent the moment the pods were Ready failed the
+# tunnel job that way, once in 28 runs. A wrong answer is not retried: that is
+# not a race.
+attempts=0
+until raw=$(kubectl -n "$NS" exec xnode-client -- \
+            sh -c 'wget -qO- --timeout=15 http://xnode-service:8080/hostname' 2>&1); do
+  attempts=$(( attempts + 1 ))
+  last_failure=$raw
+  if [ "$attempts" -ge 12 ]; then
+    echo "❌ cross-node request could not be made, after ${attempts} attempts: ${raw}"
+    kubectl -n "$NS" get endpointslices -l kubernetes.io/service-name=xnode-service \
+      -o json | jq -r '[.items[].endpoints[]? | {addresses, node: .nodeName}] | if length == 0 then "no endpoints" else . end'
+    exit 1
+  fi
+  sleep 5
+done
+[ "$attempts" -eq 0 ] || echo "   (answered on attempt $(( attempts + 1 )); the last failure was: ${last_failure})"
 got=$(printf '%s' "$raw" | tr -d '[:space:]')
 if [ "$got" != "xnode-server" ]; then
   echo "❌ cross-node Service request returned '${got}' (wanted 'xnode-server')"
