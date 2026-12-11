@@ -660,7 +660,8 @@ CP_ENV+="$(printf '%b' "$NODE_ENV")"
 CP_PUBLISH="PublishPort=${API_BIND}:${CLUSTER_PORT}:6443/tcp"
 [ -n "$WG_PUBLISH" ] && CP_PUBLISH+=$'\n'"$WG_PUBLISH"
 
-render runtime/quadlet/kinc-node.container \
+render_node "${STATE_DIR}/units/kinc-${CLUSTER_NAME}-control-plane.render" \
+    runtime/quadlet/kinc-node.container \
     ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container \
     "NODE_ROLE_PLACEHOLDER=Control Plane" \
     "UNIT_DEPS_PLACEHOLDER=kinc-${CLUSTER_NAME}-var-data-volume.service${CONFIG_DEP}" \
@@ -992,7 +993,8 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
         # cannot be given less of what was asked for - #82 was a worker render
         # that never set Image=, and the renderer now refuses to write a unit
         # with anything left unfilled.
-        render runtime/quadlet/kinc-node.container \
+        render_node "${STATE_DIR}/units/${WORKER_CONTAINER}.render" \
+            runtime/quadlet/kinc-node.container \
             ~/.config/containers/systemd/${WORKER_CONTAINER}.container \
             "NODE_ROLE_PLACEHOLDER=Worker Node" \
             "UNIT_DEPS_PLACEHOLDER=${WORKER_CONTAINER}-var-data-volume.service${CONFIG_DEP}" \

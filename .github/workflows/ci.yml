@@ -674,6 +674,25 @@ jobs:
           ./tools/ci-verify-crossnode.sh kinc-default-control-plane kinc-default-w1
         shell: bash
 
+      # Joining a node that exists would wipe it, so join-host.sh refuses, and
+      # the node is untouched; node-refresh.sh finds its recorded unit current
+      # (#87).
+      - name: Joining an existing node again is refused, and its unit is current
+        run: |
+          CA_HASH=$(openssl x509 -in "$HOME/.local/share/kinc/default/ca/ca.crt" -noout -pubkey \
+                    | openssl pkey -pubin -outform DER \
+                    | openssl dgst -sha256 | awk '{print $NF}')
+          if KINC_NET=kinc-default ./tools/join-host.sh 10.99.0.1 "$CA_HASH" 10.89.43.0/24 \
+                 kinc-default-w1:10.99.0.2:10.89.43.3; then
+            echo "❌ join-host.sh joined kinc-default-w1 again"; exit 1
+          fi
+          echo "✅ refused"
+          systemctl --user is-active --quiet kinc-default-w1.service \
+            || { echo "❌ the refusal stopped the node"; exit 1; }
+          kubectl wait --for=condition=Ready node/kinc-default-w1 --timeout=60s
+          ./tools/node-refresh.sh
+        shell: bash
+
       - name: Collect diagnostics
         if: always()
         run: ./tools/ci-collect-diagnostics.sh default || true
@@ -751,6 +770,11 @@ jobs:
 
       - name: Verify configuration validation
         run: ./tools/ci-verify-init.sh default
+        shell: bash
+
+      # Every node deploy.sh rendered is recorded, and current (#87).
+      - name: Every node's unit matches the current template
+        run: ./tools/node-refresh.sh
         shell: bash
 
       - name: Verify every node runs KINC_IMAGE
