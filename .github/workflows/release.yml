@@ -303,236 +303,20 @@ jobs:
           
           $AVAILABLE_TAGS
           
-          ### 📋 Usage Examples
+          ### Use it
           
-          > **Note**: kinc requires **rootless Podman** (runs as regular user, not root).
-          
-          #### Option 1: Quick Start with Deployment Tools (Recommended)
           \`\`\`bash
-          # Clone kinc repository
-          git clone https://github.com/t0masd/kinc.git && cd kinc
-          
-          # Enable IP forwarding (one-time setup)
-          echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward
-          
-          # Deploy using published image with baked-in config (zero-config)
           export KINC_IMAGE=$IMAGE_TAG
-          export USE_BAKED_IN_CONFIG=true
-          ./tools/deploy.sh
-          # Note: deploy.sh waits for cluster to be fully ready
-          #   First run: 2-5 minutes (downloads container images)
-          #   Subsequent runs: ~40 seconds (cached images)
-          
-          # Extract kubeconfig
-          mkdir -p ~/.kube
-          podman cp kinc-default-control-plane:/etc/kubernetes/admin.conf ~/.kube/config
-          sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/config
-          
-          # Use cluster (fully ready)
-          kubectl get nodes
-          kubectl get pods -A
-          
-          # Cleanup
-          ./tools/cleanup.sh
           \`\`\`
           
-          > **Note**: First deployment takes 2-5 minutes (downloads pause, CoreDNS, kube-proxy, etc.). Subsequent deployments are ~40 seconds.
-          
-          #### Option 2: Direct Podman Run (Advanced)
-          \`\`\`bash
-          # Create volume for persistent data
-          podman volume create kinc-var-data
-          
-          # Start kinc cluster (rootless - must run as regular user, NOT root!)
-          podman run -d --name kinc-cluster \\
-            --hostname kinc-control-plane \\
-            --cgroups=split \\
-            --cap-add=SYS_ADMIN --cap-add=SYS_RESOURCE --cap-add=NET_ADMIN \\
-            --cap-add=SETPCAP --cap-add=NET_RAW --cap-add=SYS_PTRACE \\
-            --cap-add=DAC_OVERRIDE --cap-add=CHOWN --cap-add=FOWNER \\
-            --cap-add=FSETID --cap-add=KILL --cap-add=SETGID --cap-add=SETUID \\
-            --cap-add=NET_BIND_SERVICE --cap-add=SYS_CHROOT --cap-add=SETFCAP \\
-            --cap-add=DAC_READ_SEARCH --cap-add=AUDIT_WRITE \\
-            --device /dev/fuse \\
-            --tmpfs /tmp:rw,rprivate,nosuid,nodev,tmpcopyup \\
-            --tmpfs /run:rw,rprivate,nosuid,nodev,tmpcopyup \\
-            --tmpfs /run/lock:rw,rprivate,nosuid,nodev,tmpcopyup \\
-            --volume kinc-var-data:/var:rw \\
-            --volume \$HOME/.local/share/containers/storage:/root/.local/share/containers/storage:rw \\
-            --sysctl net.ipv6.conf.all.disable_ipv6=0 \\
-            --sysctl net.ipv6.conf.all.keep_addr_on_down=1 \\
-            --sysctl net.netfilter.nf_conntrack_tcp_timeout_established=86400 \\
-            --sysctl net.netfilter.nf_conntrack_tcp_timeout_close_wait=3600 \\
-            -p 127.0.0.1:6443:6443/tcp \\
-            --env container=podman \\
-            $IMAGE_TAG
-          
-          # Wait for API server to be ready (returns HTTP 200)
-          timeout 300 bash -c 'until curl -k -s -o /dev/null -w "%{http_code}" https://localhost:6443/healthz 2>/dev/null | grep -q "200"; do sleep 2; done'
-          echo "✅ API server responding"
-          
-          # Extract kubeconfig
-          mkdir -p ~/.kube
-          podman cp kinc-cluster:/etc/kubernetes/admin.conf ~/.kube/config
-          sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/config
-          
-          # Check cluster status
-          kubectl get nodes
-          kubectl get pods -A
-          
-          # Optional: Wait for all system pods to be fully ready (~40 seconds)
-          echo "⏳ Waiting for system pods..."
-          kubectl wait --for=condition=Ready pods --all -n kube-system --timeout=300s
-          
-          # Wait for storage provisioner (namespace and pods created after control plane)
-          timeout 60 bash -c 'until kubectl get namespace local-path-storage >/dev/null 2>&1; do sleep 2; done'
-          timeout 60 bash -c 'until kubectl get pods -n local-path-storage 2>/dev/null | grep -q local-path-provisioner; do sleep 2; done'
-          kubectl wait --for=condition=Ready pods --all -n local-path-storage --timeout=60s
-          echo "✅ Cluster ready"
-          
-          # Cleanup
-          podman rm -f kinc-cluster
-          podman volume rm kinc-var-data
-          \`\`\`
-          
-          > **Note**: The healthcheck waits for the API server to return HTTP 200 (~20 seconds on first run). The optional \`kubectl wait\` commands ensure all system pods are Ready before deploying workloads.
-          
-          > **⚠️ Performance Warning**: 
-          > - **First run**: Initialization takes 2-5 minutes (downloads pause, CoreDNS, kube-proxy, etc.)
-          > - **Subsequent runs** (with container storage mount): ~40 seconds (images cached)
-          > - **Without container storage mount**: Every run downloads images (2-5 minutes each time)
-          > - **Recommendation**: Always use \`--volume \$HOME/.local/share/containers/storage\` for image caching
-          
-          **Key requirements**:
-          - \`--cgroups=split\`: Proper cgroup hierarchy for Kubernetes
-          - \`--volume kinc-var-data:/var\`: Persistent storage for etcd and kubelet
-          - \`--volume \$HOME/.local/share/containers/storage\`: **Critical** - Shares image cache with host, enables ~40s init time
-          - Additional sysctls: Conntrack timeouts for stable networking
-          
-          #### GitHub Actions / CI Usage
-          \`\`\`yaml
-          - name: Setup kinc Kubernetes cluster
-            run: |
-              # Enable IP forwarding
-              echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward
-              
-              # Deploy kinc using deployment tools (handles rootless setup)
-              export KINC_IMAGE=$IMAGE_TAG
-              export USE_BAKED_IN_CONFIG=true
-              git clone https://github.com/t0masd/kinc.git /tmp/kinc
-              cd /tmp/kinc && ./tools/deploy.sh
-              
-              # Extract kubeconfig
-              mkdir -p ~/.kube
-              podman cp kinc-default-control-plane:/etc/kubernetes/admin.conf ~/.kube/config
-              sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/config
-              
-              # Verify cluster
-              kubectl get nodes
-          
-          - name: Cleanup
-            if: always()
-            run: cd /tmp/kinc && ./tools/cleanup.sh
-          \`\`\`
-          
-          #### Multi-Cluster Usage
-          \`\`\`bash
-          # Use kinc tools for multi-cluster (handles rootless config automatically)
-          export KINC_IMAGE=$IMAGE_TAG
-          
-          # Deploy multiple clusters
-          CLUSTER_NAME=dev ./tools/deploy.sh
-          CLUSTER_NAME=staging ./tools/deploy.sh
-          
-          # Extract separate kubeconfigs
-          podman cp kinc-dev:/etc/kubernetes/admin.conf ~/.kube/config-dev
-          podman cp kinc-staging:/etc/kubernetes/admin.conf ~/.kube/config-staging
-          
-          # Update server URLs
-          sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6444|g' ~/.kube/config-dev
-          sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6445|g' ~/.kube/config-staging
-          \`\`\`
-          
-          #### Zero-Config Deployment (Baked-in Configuration)
-          \`\`\`bash
-          # Fastest deployment - uses embedded configuration
-          export KINC_IMAGE=$IMAGE_TAG
-          export USE_BAKED_IN_CONFIG=true
-          
-          # Deploy with baked-in configuration (no config volume needed)
-          ./tools/deploy.sh
-          
-          # Or multiple clusters
-          USE_BAKED_IN_CONFIG=true CLUSTER_NAME=dev ./tools/deploy.sh
-          USE_BAKED_IN_CONFIG=true CLUSTER_NAME=test ./tools/deploy.sh
-          
-          # Benefits:
-          # - No external config volume required
-          # - Faster deployment
-          # - Minimal resource footprint
-          # - Ideal for testing and CI/CD
-          \`\`\`
+          Then follow the [Quick Start](https://github.com/${{ github.repository }}/blob/${{ env.BUILD_TAG }}/README.md#quick-start) in the README at this tag. Its prerequisites are not optional: \`deploy.sh\` refuses a host without IP forwarding or the \`openvswitch\` and \`geneve\` modules.
           
           ### 🔗 Links
           - **Registry**: [ghcr.io/${{ env.IMAGE_NAME }}](https://github.com/${{ github.repository }}/pkgs/container/kinc)
           - **Source**: [github.com/${{ github.repository }}](https://github.com/${{ github.repository }})
-          - **Documentation**: [README.md](https://github.com/${{ github.repository }}/blob/main/README.md)
+          - **Documentation**: [README.md at this tag](https://github.com/${{ github.repository }}/blob/${{ env.BUILD_TAG }}/README.md)
           EOF
 
-      - name: Create release notes
-        if: github.event_name == 'push' && matrix.arch == 'amd64'
-        run: |
-          echo "=== Creating release notes ==="
-          
-          cat << EOF > release-notes.md
-          # kinc ${{ env.BUILD_TAG }}
-          
-          Kubernetes **${{ env.K8S_VERSION }}** • kinc patch **${{ env.KINC_PATCH }}**
-          
-          ## 📦 Container Image
-          
-          \`\`\`bash
-          podman pull ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.BUILD_TAG }}
-          \`\`\`
-          
-          ## 🚀 Quick Start
-          
-          \`\`\`bash
-          # Recommended: Use kinc tools (handles rootless configuration)
-          export KINC_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ env.BUILD_TAG }}
-          git clone https://github.com/t0masd/kinc.git && cd kinc
-          ./tools/deploy.sh
-          
-          # Wait for ready
-          timeout 300 bash -c 'until curl -k https://localhost:6443/healthz; do sleep 5; done'
-          
-          # Get kubeconfig
-          podman cp kinc:/etc/kubernetes/admin.conf ~/.kube/config
-          sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/config
-          
-          # Use cluster
-          kubectl get nodes
-          \`\`\`
-          
-          ## 📋 What's Included
-          
-          - Kubernetes ${{ env.K8S_VERSION }}
-          - CRI-O container runtime
-          - CNI networking (kincnet)
-          - local-path-provisioner for storage
-          - CoreDNS for service discovery
-          - Rootless operation support
-          - Baked-in configuration (zero-config deployment option)
-          - Direct podman run support
-          
-          ## 🔧 Build Info
-          
-          - **Build Number**: ${{ github.run_number }}
-          - **Commit**: ${{ github.sha }}
-          - **Built**: $(date -u +'%Y-%m-%d %H:%M:%S UTC')
-          EOF
-          
-          echo "Release notes created"
 
   # Optional: Create GitHub release if this was triggered by a tag
   # The tags consumers pull. Each leg above published only its own
@@ -630,53 +414,21 @@ jobs:
           K8S_VERSION=$(echo "${{ github.ref_name }}" | sed 's/^v//' | cut -d'-' -f1 | tr '_' '.')
           KINC_PATCH=$(echo "${{ github.ref_name }}" | cut -d'-' -f2)
           
-          # Create release notes
+          # Create release notes. Setup lives in the README at this tag, which
+          # is what a reader of this release should follow; a second copy here
+          # went stale without anything noticing.
           cat << EOF > release-notes.md
           # kinc ${{ github.ref_name }}
           
           Kubernetes **${K8S_VERSION}** • kinc patch **${KINC_PATCH}**
           
-          🎉 **Container image available**: \`ghcr.io/${IMAGE_NAME}:${{ github.ref_name }}\`
-          
-          ## Quick Start (Recommended)
-          
-          **Zero-Config Deployment** - Start a Kubernetes cluster in 3 commands:
-          
-          \`\`\`bash
-          # 1. Clone and setup
-          git clone https://github.com/t0masd/kinc.git && cd kinc
-          echo 1 | sudo tee /proc/sys/net/ipv4/ip_forward
-          
-          # 2. Deploy cluster (waits until fully ready)
-          export KINC_IMAGE=ghcr.io/${IMAGE_NAME}:${{ github.ref_name }}
-          export USE_BAKED_IN_CONFIG=true
-          ./tools/deploy.sh
-          
-          # 3. Extract kubeconfig and use cluster
-          mkdir -p ~/.kube
-          podman cp kinc-default-control-plane:/etc/kubernetes/admin.conf ~/.kube/config
-          sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/config
-          kubectl get nodes
-          \`\`\`
-          
-          **First run**: 2-5 minutes (downloads container images)  
-          **Subsequent runs**: ~40 seconds (cached images)
-          
-          ---
-          
-          ## Advanced: Custom Configuration
-          
-          To deploy with custom \`kubeadm.conf\`:
-          
           \`\`\`bash
           export KINC_IMAGE=ghcr.io/${IMAGE_NAME}:${{ github.ref_name }}
-          # Place your kubeadm.conf in ~/.local/share/kinc/volumes/kinc-default-config/
-          ./tools/deploy.sh
           \`\`\`
           
-          ---
+          One tag for linux/amd64 and linux/arm64. To deploy it, follow the [Quick Start](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/README.md#quick-start) in the README at this tag. Its prerequisites are not optional: \`deploy.sh\` refuses a host without IP forwarding or the \`openvswitch\` and \`geneve\` modules.
           
-          See the [workflow run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}) for detailed usage examples.
+          [Commit history](https://github.com/${{ github.repository }}/commits/${{ github.ref_name }}) • [Release run](https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }})
           EOF
           
           # Check if release already exists

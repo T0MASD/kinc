@@ -10,14 +10,15 @@
 
 ## Features
 
-- 🚀 **Fast:** Cluster ready in ~40 seconds (with cached images)
+- 🚀 **Fast:** Cluster ready in about 70 seconds with the image already local
 - 🔒 **Rootless:** Runs as regular user, no root required
 - 📦 **Self-contained:** Each node is one container (systemd, CRI-O, kubeadm, kubectl)
 - 🔧 **Configurable:** Baked-in or mounted configuration
-- 🌐 **Isolated networking:** Sequential port allocation with subnet derivation
-- 🧩 **Multi-node:** A cluster has as many nodes as you ask for, on one host or across several
+- 🌐 **Per-cluster networking:** Each cluster gets its own port and podman network
+- 🧩 **Multi-node:** Control planes and workers, on one host or across several - up
+  to eight nodes per cluster with the default per-cluster subnets
 - 📊 **Multi-cluster:** Run multiple clusters concurrently
-- 🔍 **Observability:** Optional Faro event capture for what changed, and API-server audit for what was read and deleted (both enabled in CI)
+- 🔍 **Observability:** Optional Faro event capture for what changed, and API-server audit for what was read and deleted (both exercised in CI)
 - ✅ **Production-grade:** Uses official Kubernetes tools (kubeadm, kubectl, CRI-O)
 
 ---
@@ -26,7 +27,9 @@
 
 ### Prerequisites
 
-- **Podman** (rootless), and `openssl`, `kubectl`, `awk`, `sed`, `numfmt` on PATH
+- **Podman** (rootless; see [System Requirements](#system-requirements) for the
+  version), and `openssl`, `kubectl`, `awk`, `sed`, `numfmt`, `ip` and `flock`
+  on PATH
 - **Lingering enabled for your user** - `sudo loginctl enable-linger $USER`.
   kinc's nodes are systemd `--user` units, and a user manager is stopped when
   your last session ends, so without this a cluster is destroyed when you log
@@ -37,12 +40,15 @@
 - **Sufficient kernel keyring limits** (for multiple clusters)
 - **User namespaces available to Podman** (AppArmor hosts)
 - **`openvswitch` and `geneve` kernel modules loaded** (Antrea's datapath)
+- **Shared mount propagation** on the filesystem that holds your podman storage.
+  systemd hosts have it by default; `findmnt -no PROPAGATION --target ~/.local/share/containers`
+  should say `shared`, and `sudo mount --make-rshared <that mount>` sets it
 
-`deploy.sh` reports which kernel mandatory access control system is active and
-adapts to it. Under SELinux it restores the context on the config volume, which
-a rootless user can do to files they own. Under AppArmor it asks Podman to
-create a user namespace, since that is what rootless Podman needs to start the
-cluster container.
+`deploy.sh` reports which kernel mandatory access control system is active.
+Under SELinux it restores the context on the files it mounts into the nodes,
+which a rootless user can do to files they own. Under AppArmor it checks that
+Podman can create a user namespace, which rootless Podman needs to start a
+node, and warns if it cannot.
 
 Ubuntu 24.04 and later set `kernel.apparmor_restrict_unprivileged_userns` to 1
 and ship a profile granting Podman `userns create`, so the probe passes with the
@@ -52,7 +58,7 @@ and so belongs with the sysctls below:
 ```bash
 # Only where deploy.sh reports Podman cannot create a user namespace
 sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-echo 'kernel.apparmor_restrict_unprivileged_userns = 0' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
+echo 'kernel.apparmor_restrict_unprivileged_userns = 0' | sudo tee /etc/sysctl.d/99-kinc-userns.conf
 ```
 
 Antrea's datapath is Open vSwitch, and geneve encapsulates traffic between
@@ -60,63 +66,65 @@ nodes. A rootless nested container cannot load a kernel module itself, so the
 host loads them:
 
 ```bash
-sudo modprobe openvswitch geneve
+sudo modprobe -a openvswitch geneve
 
 # Make permanent
 printf 'openvswitch\ngeneve\n' | sudo tee /etc/modules-load.d/kinc.conf
 ```
 
+IP forwarding is required. The inotify and keyring limits are what more than
+one cluster on a host needs: `deploy.sh` refuses to deploy below them while
+another kinc cluster is running. They are minimums - if `sysctl <name>` already
+reports more, leave that one alone, because `sysctl -w` would lower it.
+
 ```bash
-# Enable IP forwarding (one-time setup)
 sudo sysctl -w net.ipv4.ip_forward=1
-
-# Make permanent
-echo 'net.ipv4.ip_forward = 1' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-sudo sysctl -p /etc/sysctl.d/99-kubernetes.conf
-
-# Increase inotify limits for multiple clusters
 sudo sysctl -w fs.inotify.max_user_watches=524288
 sudo sysctl -w fs.inotify.max_user_instances=2048
-
-# Increase kernel keyring limits (critical for multi-cluster)
 sudo sysctl -w kernel.keys.maxkeys=1000
 sudo sysctl -w kernel.keys.maxbytes=25000
 
-# Make all changes persistent
-echo 'fs.inotify.max_user_watches = 524288' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-echo 'fs.inotify.max_user_instances = 2048' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-echo 'kernel.keys.maxkeys = 1000' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-echo 'kernel.keys.maxbytes = 25000' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-sudo sysctl -p /etc/sysctl.d/99-kubernetes.conf
+# Make them permanent. Written whole, so running it again adds nothing.
+sudo tee /etc/sysctl.d/99-kinc.conf <<'EOF'
+net.ipv4.ip_forward = 1
+fs.inotify.max_user_watches = 524288
+fs.inotify.max_user_instances = 2048
+kernel.keys.maxkeys = 1000
+kernel.keys.maxbytes = 25000
+EOF
 ```
 
 ### Deploy a Cluster
 
-kinc is consumed as a published image. `KINC_IMAGE` names which one, and
-`deploy.sh` pulls it if it is not already local:
+kinc is consumed as a published image. `KINC_IMAGE` names which one, and every
+node of the cluster runs it. `deploy.sh` pulls it if it is not already local,
+from `ghcr.io`, `docker.io` or `quay.io`; pull an image from any other registry
+first:
 
 ```bash
 git clone https://github.com/T0MASD/kinc.git && cd kinc
 
-export KINC_IMAGE=ghcr.io/t0masd/kinc:v1.37.4-0
+export KINC_IMAGE=ghcr.io/t0masd/kinc:v1.37.4-1
 USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 ```
 
 Measured on a workstation: 134s from nothing including the image pull, 73s when
 the image is already local, to a cluster whose addons have converged rather than
-to a command that has returned. `deploy.sh` waits for CoreDNS to be available
-before it says it is done.
+to a command that has returned. `deploy.sh` waits up to two minutes for CoreDNS
+to be available, and warns rather than fails if it is not.
 
-Then take the kubeconfig. The port is allocated per cluster rather than fixed,
-and `deploy.sh` prints which one it chose, so ask the cluster rather than
-assuming 6443:
+Then take the kubeconfig. The port depends on the cluster - `default` is always
+6443, any other name takes the next free port - and `deploy.sh` prints which
+one it used, so ask the cluster rather than assuming. Write it to a file of its
+own rather than over `~/.kube/config`:
 
 ```bash
 mkdir -p ~/.kube
 PORT=$(podman inspect kinc-default-control-plane \
        --format '{{(index .NetworkSettings.Ports "6443/tcp" 0).HostPort}}')
-podman cp kinc-default-control-plane:/etc/kubernetes/admin.conf ~/.kube/config
-sed -i "s|server: https://.*:6443|server: https://127.0.0.1:${PORT}|g" ~/.kube/config
+podman cp kinc-default-control-plane:/etc/kubernetes/admin.conf ~/.kube/kinc-default-config
+sed -i "s|server: https://.*:6443|server: https://127.0.0.1:${PORT}|g" ~/.kube/kinc-default-config
+export KUBECONFIG=~/.kube/kinc-default-config
 
 kubectl get nodes
 kubectl get pods -A
@@ -129,7 +137,9 @@ want when changing kinc itself; see [build.sh](#buildsh).
 ### Deploy Multiple Nodes
 
 ```bash
-# A control plane and two workers, each its own container
+# A control plane and two workers, each its own container. deploy.sh refuses a
+# cluster that is already running, so remove the Quick Start's first.
+CLUSTER_NAME=default ./tools/cleanup.sh
 KINC_WORKERS=2 ./tools/deploy.sh
 ```
 
@@ -185,7 +195,7 @@ the boundary, not the LAN.
 | works over | anything, including NAT and the internet | one routed network |
 | encrypts | yes | no |
 | throughput | capped by the cipher (~1.7 Gbit/s on 2 vCPU) | line rate |
-| needs on the host | nothing | a route per peer, and a service |
+| needs on the host | UDP 51820 open where peers dial in | a route per peer, and a service |
 
 Give a node tunnel material and its tunnel address becomes its identity: kinc
 templates `advertiseAddress` and `node-ip` from the same value, so one
@@ -208,34 +218,49 @@ To build one:
 
 ```bash
 # 1. Generate a keypair and peer list per node from a cluster description.
+#    Needs `wg` (wireguard-tools) and python3. cluster.json is
+#    {"nodes": [...]}, each node with "name", "wg" (its tunnel address) and
+#    "machine", plus "podman" (its address on that machine's node network,
+#    which peers on the same machine dial) or "host" with "publishes": true
+#    (a routable address peers on other machines dial). Each node's material
+#    lands in ./wg/<name>/.
 ./tools/kinc-tunnel-mesh.py cluster.json ./wg
 
-# 2. On the control plane's host, with its material in ~/kinc-wg:
+# 2. On the control plane's host, with its material copied to ~/kinc-wg. The
+#    advertise file holds its tunnel address (or a name - see below).
+echo 10.99.0.1 > $HOME/kinc-advertise-addr
 KINC_WG_DIR=$HOME/kinc-wg \
 KINC_API_BIND=0.0.0.0 \
 KINC_ADVERTISE=$HOME/kinc-advertise-addr \
 KINC_NODE_SUBNET=10.89.43.0/24 \
   ./tools/deploy.sh
 
-# 3. On every other host, with each node's material in ~/kinc-wg-<name>:
+# 3. On every other host, with each node's material in ~/kinc-wg-<name>.
+#    <ca-hash> is what deploy.sh printed as "CA hash: sha256:<hex>", without
+#    the "sha256:" prefix.
 ./tools/join-host.sh <cp-address> <ca-hash> 10.89.50.0/24 \
     w1:10.99.0.2:10.89.50.11 w2:10.99.0.3:10.89.50.12
 ```
+
+Peers dial each other on UDP 51820. With `KINC_WG_DIR` set, the control plane
+publishes that port on all of its host's addresses, so the host's firewall has
+to let it in.
 
 The CA is minted before any node starts, so each join config carries its hash
 from the beginning and a joining node needs nothing from the control plane's
 filesystem.
 
 `KINC_NODE_SUBNET` is the one range that differs per machine - the pod and
-service subnets are cluster-wide and must match everywhere. Left unset it is
-derived from the published API port, which is fine for one machine and means
-choosing a different externally visible port per machine once there are several.
+service subnets are cluster-wide and must match everywhere. `deploy.sh` reads
+it, and derives it from the published API port when it is unset;
+`join-host.sh` takes the joining machine's range as its third argument.
 
 [docs/multi-machine-on-libvirt.md](docs/multi-machine-on-libvirt.md) is a worked
 case of all of this: six nodes over three machines running **both** transports at
 once, with the throughput measurements that decide which to use where, how the
 control planes were placed, what happens when each kind of control plane dies,
-and a pod rescheduled across both a machine and a transport boundary in 61s.
+and a pod rescheduled across both a machine and a transport boundary in 12
+seconds.
 
 ### Without a Tunnel
 
@@ -250,9 +275,21 @@ others' node subnets:
     10.78.0.22=10.89.22.0/24 10.78.0.71=10.89.43.0/24
 ```
 
-Then join as usual and leave `~/kinc-wg-<name>/` out: preflight brings up `wg0`
-only when it finds a key, so a node without tunnel material keeps the address it
-was given.
+It changes the host as well as the namespace: it installs a system service
+(`/usr/local/sbin/kinc-node-veth.sh`), and permanently moves the veth and the
+interfaces facing the peers into firewalld's `trusted` zone. The routes to the
+peers' subnets are added with `ip route`, so a reboot - or NetworkManager,
+after any change to the interface - removes them; make them permanent with
+`nmcli con modify <connection> +ipv4.routes "<subnet> <peer-address>"`.
+Source addresses are kept across machines only inside `NODE_SUPERNETS`, which
+defaults to kinc's own `10.89.0.0/16 10.99.0.0/16`; a client network that
+reaches the nodes has to be added there, and setting the variable replaces
+the defaults rather than adding to them.
+
+Then join as usual and leave `~/kinc-wg-<name>/` out, giving each node its
+podman address as both addresses in the node-spec. `kinc-tunnel.service` brings
+up `wg0` only when it finds tunnel material, so a node without it keeps the
+address it was given.
 
 Routed, not bridged - a veth enslaved to the podman bridge makes replies leave
 the interface they arrived on and they are dropped. It runs as a service rather
@@ -268,11 +305,14 @@ reusing its address, and both recorded copies of the endpoint -
 `kube-system/kubeadm-config` and `kube-public/cluster-info` - have to be
 repointed first. Point `KINC_ADVERTISE` at a file holding a name instead, and
 kinc puts the name in `certSANs` as well as the endpoint. Replacing a control
-plane is then a DNS update, and the replacement can take any free address.
+plane is then a DNS update, plus removing the old member from etcd and its
+Node object - no recorded endpoint has to be patched - and the replacement can
+take any free address.
 
 Several A records for one name also give failover with nothing in front of the
-cluster: a client skips a dead address in milliseconds, and a joining node comes
-up even when the records include addresses that are not serving yet.
+cluster: a client that cannot reach one address moves on to the next, and a
+joining node comes up even when the records include addresses that are not
+serving yet.
 
 The name has to be in the certificate, so it is fixed when the cluster is
 created - a running cluster cannot be renamed without regenerating the API
@@ -310,8 +350,12 @@ reach the API server before the thing that implements that address is there.
 A plain TCP proxy on each machine, listing the control planes as backends, is
 outside that ordering, and each of its addresses goes in the list above.
 
-`KINC_KUBECONFIG_SERVER` sets what the extracted kubeconfig says, for a client
-that is not on the machine that built the cluster:
+`KINC_KUBECONFIG_SERVER` sets the server address in the kubeconfig commands
+`deploy.sh` prints when it finishes, for a client that is not on the machine
+that built the cluster. It changes only those printed commands: the address has
+to be in the certificate already (`KINC_ADVERTISE` or `KINC_API_EXTRA_SANS`),
+and the API server bound where the client can reach it (`KINC_API_BIND`,
+which defaults to `127.0.0.1`):
 
 ```bash
 KINC_KUBECONFIG_SERVER=kube.example.test:6443 ./tools/deploy.sh
@@ -326,7 +370,8 @@ A control plane is a node role, not a separate path: the same tool joins it,
 with `control-plane` as a fourth field on the node-spec.
 
 ```bash
-# Once, from the machine that created the cluster:
+# Once, from the machine that created the cluster. The target must not exist
+# yet: scp -r into an existing ~/kinc-ca nests the copy inside it.
 scp -r ~/.local/share/kinc/<cluster>/ca other-host:~/kinc-ca
 
 # Then on that host, alongside any workers:
@@ -334,6 +379,11 @@ scp -r ~/.local/share/kinc/<cluster>/ca other-host:~/kinc-ca
     cp2:10.99.0.4:10.89.50.10:control-plane \
     w1:10.99.0.2:10.89.50.11
 ```
+
+On a cluster built with `KINC_AUDIT_RESOURCES`, export the same value before
+`join-host.sh`: a control plane joined without it has an API server that
+cannot find its audit policy, and the join stalls on something that never
+mentions audit.
 
 What it needs is the cluster's shared material - the three CAs and the service
 account keypair - which `deploy.sh` mints before the first node starts, for the
@@ -362,9 +412,10 @@ is for a cluster that actually spans machines, where the scheduler may put
 has to be named explicitly. It is an operator check, not part of CI, which has
 one machine.
 
-Leave `KINC_WG_DIR` unset and everything above renders empty: the quadlets, the
-addresses and the published ports are exactly what a single-host cluster has
-always had.
+Leave all of these unset - `KINC_WG_DIR`, `KINC_API_BIND`, `KINC_ADVERTISE`,
+`KINC_API_EXTRA_SANS`, `KINC_NODE_SUBNET` - and everything above renders empty:
+the quadlets, the addresses and the published ports are exactly what a
+single-host cluster has always had.
 
 ### Deploy Multiple Clusters
 
@@ -374,7 +425,8 @@ CLUSTER_NAME=dev ./tools/deploy.sh
 CLUSTER_NAME=staging ./tools/deploy.sh
 CLUSTER_NAME=prod ./tools/deploy.sh
 
-# Clusters get sequential ports and their own network and pod CIDR:
+# On a host with no other kinc cluster, each takes the next free port, and its
+# pod range follows from the port:
 # dev:     127.0.0.1:6443, pods 10.244.0.0/21
 # staging: 127.0.0.1:6444, pods 10.244.8.0/21
 # prod:    127.0.0.1:6445, pods 10.244.16.0/21
@@ -382,13 +434,23 @@ CLUSTER_NAME=prod ./tools/deploy.sh
 
 A cluster's pod CIDR is a /21 because the controller-manager carves a /24 per
 node out of it: eight nodes per cluster, and 32 clusters inside 10.244.0.0/16.
-Clusters are isolated from each other - each has its own podman network, so
-one cluster's nodes cannot see another's.
+That is mounted config, the default. A baked-in cluster keeps the image's own
+`10.244.0.0/16` and `10.96.0.0/16`, so it overlaps every other cluster.
+
+`default` always takes port 6443, without looking: a `default` deployed after
+another cluster has taken 6443 collides with it, so deploy `default` first or
+not at all.
+
+Each cluster has its own podman network and its own addresses, but the networks
+are not a security boundary: kinc does not set podman's `isolate` option, so do
+not rely on one cluster's nodes being unable to reach another's.
 
 ### Image Store
 
-Each node has its own image store, at
-`~/.local/share/kinc/<cluster>/stores/<node>`.
+Each node has its own image store. For a node `deploy.sh` creates it is
+`~/.local/share/kinc/<cluster>/stores/<node>`; a node joined with
+`join-host.sh` uses a podman volume, `<node>-store`, which `cleanup.sh` does not
+remove (`podman volume rm <node>-store`).
 
 One per node, not one shared. `containers/storage` is single-writer: point two
 CRI-O daemons at one directory and each garbage-collects the layers the other
@@ -420,11 +482,9 @@ does not race kubeadm's deadline.
 ### Cleanup
 
 ```bash
-# Remove a cluster
+# Remove a cluster: every node, its volumes - PersistentVolume data
+# included - its network and its state directory
 CLUSTER_NAME=default ./tools/cleanup.sh
-
-# Or with baked-in config
-USE_BAKED_IN_CONFIG=true CLUSTER_NAME=default ./tools/cleanup.sh
 ```
 
 ---
@@ -474,10 +534,16 @@ the kubeadm config in effect, the manifests under `/kinc/manifests`, and
 `kinc-postinit.sh` itself. A boot whose image would install exactly that exits in
 milliseconds; a boot whose image would install something else re-provisions, which
 is safe because a re-run creates only what is missing and patches only what
-differs. `KINC_POSTINIT_FORCE=1` runs the whole of it regardless.
+differs.
 
 ```bash
+# What this image would install, and what the cluster has
 podman exec kinc-default-control-plane /etc/kinc/scripts/kinc-provisioning-id.sh --print
+podman exec kinc-default-control-plane cat /var/lib/kinc-initialized
+
+# Run all of postinit regardless. KINC_POSTINIT_FORCE is read only when the
+# script is run by hand: the unit does not pass it through.
+podman exec kinc-default-control-plane env KINC_POSTINIT_FORCE=1 /etc/kinc/scripts/kinc-postinit.sh
 ```
 
 Not a plain `kubeadm init`. kinc drives the phases itself so it can hold the
@@ -494,7 +560,9 @@ started.
 
 ### Port and Network Allocation
 
-Ports are allocated sequentially, and network subnets are derived from the port's last 2 digits:
+In mounted-config mode, the default, each cluster takes the first free port from
+6443 (`default` always takes 6443), and its subnets are derived from the port's
+last two digits - so only ports 6443 to 6474 work:
 
 | Cluster   | Host Port      | Pod Subnet     | Service Subnet |
 |-----------|----------------|----------------|----------------|
@@ -502,12 +570,13 @@ Ports are allocated sequentially, and network subnets are derived from the port'
 | cluster01 | 127.0.0.1:6444 | 10.244.8.0/21  | 10.44.0.0/16   |
 | cluster02 | 127.0.0.1:6445 | 10.244.16.0/21 | 10.45.0.0/16   |
 
-This ensures **non-overlapping networks** for concurrent clusters.
+Mounted-config clusters therefore never overlap. A baked-in cluster keeps the
+image's `10.244.0.0/16` and `10.96.0.0/16`, whatever its port.
 
 A pod subnet is a /21 because the controller-manager carves a /24 out of it per
 node: eight nodes per cluster, and 32 clusters within 10.244.0.0/16. Each
-cluster also gets its own podman network, so one cluster's nodes cannot reach
-another's.
+cluster also gets its own podman network, though not an isolated one - see
+[Deploy Multiple Clusters](#deploy-multiple-clusters).
 
 ---
 
@@ -527,27 +596,31 @@ rather than advisory:
 Container creation error: write to `/proc/self/oom_score_adj`: Permission denied
 ```
 
-The kubelet asks for -997 on Guaranteed pods and -999 on the control plane's
-static pods, so the wrapper is what lets the API server start at all. Removing
-it is enough to stop a cluster coming up: etcd, kube-apiserver and
-kube-controller-manager all fail to create, and kubeadm waits for an API server
-that never arrives.
+On the current image the kubelet asks for 100 for the control plane's static
+pods - etcd, kube-apiserver, kube-controller-manager, kube-scheduler - and for
+kube-proxy, antrea-agent and Faro. Wherever the floor is above 100, as it is
+(200) on the CI runners, the wrapper is what lets those containers start at
+all; earlier images asked for -997, which is below any rootless floor.
 
 **It removes the value only when the value cannot be set.** Lowering below the
 inherited floor is what needs the capability; raising above it always succeeds,
 so anything at or above the floor is passed through untouched. That distinction
-is what keeps the cluster's OOM ordering, because the kubelet uses the positive
-end of the range deliberately: 997, 998 and 1000 on Burstable and BestEffort
-pods, precisely so they are chosen first.
+is what keeps the cluster's OOM ordering, because the kubelet puts ordinary pods
+at the positive end of the range deliberately, so they are chosen first: a
+Burstable pod gets a value just under 1000 that falls as its memory request
+grows, and a BestEffort pod gets 1000.
 
-Measured on a default two-node cluster, where the inherited floor is 200:
+Measured in CI on the current image, where the inherited floor is 200 (each
+node's `/var/log/crun-wrapper.log` records every value asked for and what was
+done with it):
 
 | `oom_score_adj` | Processes |
 |---|---|
-| 200 | The control plane, the kubelet, CRI-O, antrea-agent, and everything else that asked for a negative value |
-| 997 | antrea-controller |
-| 998 | coredns |
-| 1000 | local-path-provisioner |
+| 200 | The control plane's static pods, kube-proxy, antrea-agent and Faro, which asked for 100; the kubelet and CRI-O, which inherit the floor |
+| 994 | antrea-controller |
+| 996 | coredns |
+| 998 | local-path-provisioner |
+| 1000 | BestEffort pods |
 
 So the ordering a cluster depends on holds: under memory pressure the kernel
 takes ordinary pods before it takes the control plane. What differs from a
@@ -560,7 +633,7 @@ against the rest of the machine; see
 Every invocation is recorded in `/var/log/crun-wrapper.log` on each node: what
 CRI-O asked for, and what was done to the spec. It is the only account of a step
 that happens between the kubelet's intent and the container that results. It
-lives on the node's volume so it survives the restart that `kinc node` performs,
+lives on the node's volume so it survives a restart of the node container,
 is rotated once at 16MiB and keeps one previous file, and
 `ci-collect-diagnostics.sh` copies it into the per-node diagnostics of every CI
 run. A rewrite that fails also goes to the journal under the `crun-wrapper` tag,
@@ -568,29 +641,34 @@ because the alternative is silence followed by a container that will not create.
 
 ### Container Capabilities
 
-A container gets CRI-O's default capability set — `CHOWN`, `DAC_OVERRIDE`,
-`FSETID`, `FOWNER`, `SETGID`, `SETUID`, `SETPCAP`, `NET_BIND_SERVICE`, `KILL`
-— plus `NET_ADMIN`, and nothing more. One that needs another asks for it:
+A container that asks for nothing more gets CRI-O's default capability set —
+`CHOWN`, `DAC_OVERRIDE`, `FSETID`, `FOWNER`, `SETGID`, `SETUID`, `SETPCAP`,
+`NET_BIND_SERVICE`, `KILL` — plus `NET_ADMIN`. One that needs another asks for
+it:
 
 ```yaml
 securityContext:
   capabilities:
-    add: ["NET_ADMIN"]
+    add: ["SYS_PTRACE"]
 ```
 
-That works for any capability, not only the ones listed above. The node's own
-PID 1 holds the full set inside its user namespace (`CapBnd
+The node's own PID 1 holds the full set inside its user namespace (`CapBnd
 000001ffffffffff`), and CRI-O applies a pod's `add` on top of the default, so
-the default is a floor rather than a ceiling. Antrea's `antrea-ovs` is the
-worked example: it asks for `SYS_NICE` and `IPC_LOCK`, neither of which is a
-default, and holds both.
+the default is a floor rather than a ceiling. `privileged: true` works too;
+antrea-agent uses it.
+
+**Holding a capability is not the same as it working.** A capability the kernel
+checks against the *initial* user namespace does nothing on a rootless node,
+however it is granted: `SYS_NICE`, `SYS_RESOURCE` and `SYS_MODULE` among them.
+Antrea's `antrea-ovs` shows it - it asks for `SYS_NICE`, and every start logs
+`nice: cannot set niceness: Permission denied`.
 
 `NET_ADMIN` is in the default list for upgrades rather than on merit. A cluster
 created before `kinc-postinit.sh` asked for it on kube-proxy's behalf has a
-DaemonSet that does not request it, and postinit runs once, on the node that ran
-`kubeadm init` — so upgrading such a cluster's node image would take the
-capability away from a kube-proxy that still needs it. It can leave this list
-once clusters have rolled through a release that patches the DaemonSet.
+DaemonSet that does not request it until postinit runs again on a newer image,
+which it does when the image's provisioning differs (see
+[Multi-Service Initialization](#multi-service-initialization)). It can leave
+this list once no cluster still runs a DaemonSet from before that patch.
 
 kube-proxy is the one component in the cluster that this is load-bearing for.
 kinc drops its `privileged` flag for rootless operation, and its nftables
@@ -625,8 +703,9 @@ USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 ```
 
 - No config volume mount
-- Single cluster only (can't customize cluster name in kubeadm.conf), though it can still have workers
-- Fastest deployment
+- The image's own cluster name and subnets (`10.244.0.0/16`, `10.96.0.0/16`),
+  so a second baked-in cluster on the same host overlaps the first
+- It can still have workers
 
 ### Mounted Config (Multi-Cluster)
 
@@ -638,7 +717,7 @@ CLUSTER_NAME=myapp ./tools/deploy.sh
 
 - Config volume mounted to `/etc/kinc/config`
 - Supports multiple clusters with different names
-- Per-cluster network isolation
+- Per-cluster subnets, derived from the port
 
 ---
 
@@ -650,8 +729,8 @@ Build the kinc container image.
 ```bash
 ./tools/build.sh
 
-# Force package updates
-CACHE_BUST=1 ./tools/build.sh
+# Rebuild the package layer, to pick up new Fedora updates
+CACHE_BUST=$(date +%s) ./tools/build.sh
 ```
 
 ### `deploy.sh`
@@ -664,34 +743,48 @@ USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 # Mounted config with custom name
 CLUSTER_NAME=myapp ./tools/deploy.sh
 
-# Force specific port
-FORCE_PORT=6500 CLUSTER_NAME=special ./tools/deploy.sh
+# Force a specific port (6443-6474 only: the subnets are derived from it)
+FORCE_PORT=6450 CLUSTER_NAME=special ./tools/deploy.sh
 
 # Bypass sysctl checks (not recommended)
 KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
 ```
 
 **Features:**
-- System prerequisites validation (IP forwarding, inotify limits, kernel keyring)
-- Smart multi-cluster detection: requires proper sysctls when other clusters exist
-- Automatic sequential port allocation
-- Subnet derivation from port
+- Prerequisite checks: IP forwarding, the `openvswitch` and `geneve` modules,
+  user namespaces under AppArmor (a warning), and the inotify and keyring limits
+  once another kinc cluster is running
+- Port allocation: `default` is 6443, any other name takes the first free port
+- Subnet derivation from port (mounted config)
 - Systemd-driven initialization waits
 - Multi-service architecture verification
 
 **Environment Variables:**
 - `CLUSTER_NAME`: Cluster identifier (default: `default`)
-- `FORCE_PORT`: Override auto port allocation
-- `KINC_IMAGE`: Image to use (default: `localhost/kinc/node:v1.37.4`)
-- `KINC_SKIP_SYSCTL_CHECKS`: Bypass inotify/keyring checks (default: `false`)
-- `KINC_ENABLE_FARO`: Enable Faro event capture (default: `false`, CI: `true`)
+- `USE_BAKED_IN_CONFIG`: `true` to use the image's own kubeadm config instead of
+  mounting one (see [Configuration Modes](#configuration-modes))
+- `FORCE_PORT`: Override port allocation (6443-6474 only)
+- `KINC_IMAGE`: The image every node runs (default: `localhost/kinc/node:v1.37.4`)
+- `KINC_SKIP_SYSCTL_CHECKS`: Skip the inotify/keyring limits **and the
+  `openvswitch`/`geneve` module check** (default: `false`). Without those modules
+  the cluster reports success with CoreDNS stuck in ContainerCreating
+- `KINC_ENABLE_FARO`: Enable Faro event capture (default: `false`; CI sets it in
+  the jobs that test Faro)
 - `KINC_ENABLE_KUBEVIRT`: Pass `/dev/kvm`, `/dev/net/tun` and `/dev/vhost-net` into each node so it can back a KubeVirt VM (default: `false`). Requires `sudo ./tools/setup-kubevirt-host.sh` first — see [KubeVirt / Nested Virtualisation](#kubevirt--nested-virtualisation-optional)
 - `KINC_AUDIT_RESOURCES`: Comma-separated `<group>/<resource>` to audit reads and deletes of (default: unset, no audit flags at all)
 - `KINC_WORKERS`: Worker nodes to join (default: `0`, a single-node cluster)
 - `KINC_NODE_MEMORY`, `KINC_NODE_CPUS`: what each node may use (default: unset, unlimited)
+- `KINC_CONTROL_PLANE_MEMORY`, `KINC_CONTROL_PLANE_CPUS`, `KINC_WORKER_MEMORY`,
+  `KINC_WORKER_CPUS`: the same per role, overriding `KINC_NODE_*` (see
+  [Node Resources](#node-resources-optional))
 - `KINC_CLUSTER_MEMORY`, `KINC_CLUSTER_CPUS`: what the cluster may use in total (default: unset, unlimited)
 - `KINC_NODE_RESERVED_MEMORY`, `KINC_NODE_RESERVED_CPU`: what a node keeps for itself rather than offering to the scheduler (default: `2Gi`/`500m` on a control plane, `1Gi`/`200m` on a worker)
 - `KINC_NODE_EVICTION_HARD`: eviction thresholds the kubelet should act on, as `signal=value` pairs, e.g. `nodefs.available=10%,imagefs.available=10%,nodefs.inodesFree=5%` (default: unset, eviction off)
+- `KINC_NODE_MTU`: the node network's MTU (default: the MTU of the host's
+  default-route interface)
+- `KINC_NODE_SUBNET`, `KINC_WG_DIR`, `KINC_API_BIND`, `KINC_ADVERTISE`,
+  `KINC_API_EXTRA_SANS`, `KINC_KUBECONFIG_SERVER`: multi-host and naming; see
+  [Deploy Multiple Nodes](#deploy-multiple-nodes) and the sections after it
 - `KINC_NODE_IMAGE_GC_HIGH`, `KINC_NODE_IMAGE_GC_LOW`: percentages at which the kubelet starts and stops collecting unused images (default: unset, collection by threshold off — images are still collected by age, `imageMaximumGCAge: 168h`)
 
   These three are **off by default and should stay off unless you own the filesystem.** A node's view of the disk is the *host's*, not its own share: with several nodes and your own machine behind one filesystem, "15% free" is 15% of your laptop, and a threshold fires for reasons that have nothing to do with the cluster. They are meaningful in the topology kinc is deployed in when a cluster spans machines — one or two nodes on a dedicated VM, where the node is most of the host — and setting them is how you assert that this is your case. `KINC_NODE_EVICTION_HARD` *replaces* the eviction map rather than merging into it, so state every signal you mean to set.
@@ -704,14 +797,18 @@ CLUSTER_NAME=myapp ./tools/cleanup.sh
 ```
 
 **What it does:**
-- Stops systemd services
-- Removes container
-- Removes volumes
-- Removes Quadlet files
+- Stops every node's service and removes every node container
+- Removes the cluster's volumes, **PersistentVolume data included**
+- Removes the cluster's network, Quadlet files and state directory (CA, join
+  configs, per-node image stores)
+- Keeps your own `.container.d` drop-ins
 - Reloads systemd
 
 ### `run-validation.sh`
-Run full validation suite (7 clusters):
+Run full validation suite (7 clusters). CI does not run it. It deploys
+`CLUSTER_NAME=default` itself, so start with no `default` cluster, and with the
+limits multiple clusters need. Its T3 mounts the host's podman store into the
+node, which [Image Store](#image-store) explains not to do elsewhere:
 
 ```bash
 ./tools/run-validation.sh
@@ -738,8 +835,12 @@ cluster: workers need a podman network and a join config, which `deploy.sh`
 renders.
 
 The host still needs what Antrea's datapath needs - `openvswitch` and `geneve`
-loaded, and the volume's mount shared. `deploy.sh` checks both and says so;
-here they are your responsibility.
+loaded, and the volume's mount shared. `deploy.sh` checks the modules; here
+both are your responsibility.
+
+CI does not run this command - the quadlets in `runtime/quadlet/` are the
+tested definition of a node, and this follows them. On an SELinux host add
+`--security-opt label=type:container_runtime_t`, as they do.
 
 Give the node its own image store rather than mounting your podman store into
 it — see [Image Store](#image-store) for why that matters — and a volume for
@@ -748,6 +849,7 @@ PersistentVolumes, which are otherwise tmpfs-backed and lost on restart.
 ```bash
 # Create volumes and this node's own image store
 podman volume create kinc-var-data
+podman volume create kinc-etc-kubernetes
 podman volume create kinc-manual-storage
 mkdir -p ~/.local/share/kinc/manual/stores/kinc-cluster
 
@@ -756,11 +858,13 @@ podman run -d --name kinc-cluster \
   --hostname kinc-control-plane \
   --cgroups=split \
   --cap-add=all \
+  --pids-limit=-1 \
   --device /dev/fuse \
   --tmpfs /tmp:rw,rprivate,nosuid,nodev,tmpcopyup \
   --tmpfs /run:rw,rshared,nosuid,nodev,tmpcopyup \
   --tmpfs /run/lock:rw,rprivate,nosuid,nodev,tmpcopyup \
-  --volume kinc-var-data:/var:rw,rslave \
+  --volume kinc-var-data:/var:rw,rshared \
+  --volume kinc-etc-kubernetes:/etc/kubernetes:rw \
   --volume /lib/modules:/lib/modules:ro \
   --volume $HOME/.local/share/kinc/manual/stores/kinc-cluster:/root/.local/share/containers/storage:rw \
   --volume kinc-manual-storage:/tmp/kinc-storage:rw \
@@ -772,13 +876,14 @@ podman run -d --name kinc-cluster \
   --env container=podman \
   localhost/kinc/node:v1.37.4
 
-# Wait for cluster (~40 seconds)
+# Wait for the cluster (about a minute)
 timeout 300 bash -c 'until podman exec kinc-cluster test -f /var/lib/kinc-initialized 2>/dev/null; do sleep 2; done'
 
 # Extract kubeconfig
 mkdir -p ~/.kube
-podman cp kinc-cluster:/etc/kubernetes/admin.conf ~/.kube/config
-sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/config
+podman cp kinc-cluster:/etc/kubernetes/admin.conf ~/.kube/kinc-manual-config
+sed -i 's|server: https://.*:6443|server: https://127.0.0.1:6443|g' ~/.kube/kinc-manual-config
+export KUBECONFIG=~/.kube/kinc-manual-config
 
 # Verify
 kubectl get nodes
@@ -787,11 +892,15 @@ kubectl get nodes
 ### Custom kubeadm Configuration
 
 Edit `runtime/config/kubeadm.conf` to customize:
-- Kubernetes version
-- Pod/Service subnets
 - API server arguments
 - Kubelet configuration
 - Feature gates
+
+Two things in it are not free to change. `kubernetesVersion` has to match the
+kubeadm in the image, which nothing checks for a mounted config. And
+`deploy.sh` gives each cluster its own pod and service subnets only while the
+file still has the defaults (`10.244.0.0/16`, `10.96.0.0/16`); set your own and
+every cluster deployed from it gets the same ranges.
 
 Then deploy with mounted config:
 
@@ -811,7 +920,9 @@ asked for, like Faro, and narrow on purpose: you name the resources.
 KINC_AUDIT_RESOURCES="/pods,fleet.example.com/widgets" ./tools/deploy.sh
 ```
 
-Each entry is `<group>/<resource>`; the core group is empty, so `/pods`.
+Each entry is `<group>/<resource>`; the core group is empty, so `/pods`. It
+takes effect when a cluster is created: passing it to a `deploy.sh` that
+resumes an existing cluster changes nothing.
 
 **Why both, and what each answers:**
 
@@ -826,16 +937,19 @@ deletes as they happen. Audit answers the two questions a watch cannot:
 Entries are `Metadata` level for `get`, `list`, `watch` and `delete` — user,
 impersonated user, verb, objectRef, source IPs and timestamps, no bodies.
 Everything else on the cluster is not logged, because auditing everything is a
-volume problem and naming the resources is the point.
+volume problem and naming the resources is the point. That includes
+`deletecollection` - what the namespace controller issues when a namespace
+goes - so not every deletion is recorded.
 
 **Access audit events:**
 
 ```bash
-# Inside the control-plane container, on the cluster's own volume
+# On the host, in the control plane's volume (inside the node it is
+# /var/log/kubernetes/audit)
 AUDIT_PATH="$HOME/.local/share/containers/storage/volumes/kinc-${CLUSTER_NAME}-var-data/_data/log/kubernetes/audit"
 
 # Who read what
-jq -r 'select(.verb=="get") | "\(.user.username) \(.objectRef.resource)"' $AUDIT_PATH/audit.log | sort | uniq -c | sort -rn
+jq -r 'select(.verb=="get" or .verb=="list") | "\(.user.username) \(.objectRef.resource)"' $AUDIT_PATH/audit.log | sort | uniq -c | sort -rn
 
 # Who deleted what
 jq -r 'select(.verb=="delete") | "\(.requestReceivedTimestamp) \(.user.username) \(.objectRef.resource)/\(.objectRef.name)"' $AUDIT_PATH/audit.log
@@ -856,28 +970,35 @@ reports the whole machine and the scheduler adds them up**. Measured on an
 VM, two nodes each claim the whole VM.
 
 ```bash
-KINC_NODE_MEMORY=2G KINC_NODE_CPUS=1 \
-KINC_CLUSTER_MEMORY=4G KINC_CLUSTER_CPUS=2 \
+# Two nodes of 5G and 2 CPU each, the shape CI deploys
+KINC_NODE_MEMORY=5G KINC_NODE_CPUS=2 \
+KINC_WORKERS=1 ./tools/deploy.sh
+
+# And a ceiling on the cluster as a whole
+KINC_NODE_MEMORY=5G KINC_NODE_CPUS=2 \
+KINC_CLUSTER_MEMORY=6G KINC_CLUSTER_CPUS=3 \
 KINC_WORKERS=1 ./tools/deploy.sh
 ```
 
-Each node's systemd unit gets `MemoryHigh` and `CPUQuota`, and podman nests the
+Each node's systemd unit gets `MemoryHigh` and `CPUQuota` (and `MemoryLow`,
+`CPUWeight` and `IOWeight` to match), and podman nests the
 container's cgroup under it, so the limit covers the kubelet, CRI-O and every
 pod on that node. `MemoryMax` is set 10% above as a backstop: memory pressure
 throttles and reclaims before anything is killed. Each cluster also gets a
 slice, so `systemd-cgls` shows a cluster as a cluster and the whole of one can
 be bounded together.
 
-The kubelet is told the same number, as `systemReserved`, so `allocatable`
-becomes what the node may have while `capacity` still reports the machine. The
-scheduler places against allocatable.
+The kubelet is told the same thing: what the machine has beyond the node's
+limit goes into `systemReserved`, and the node's own reserve (below) into
+`kubeReserved`, so `allocatable` is the limit less that reserve while
+`capacity` still reports the machine. The scheduler places against
+allocatable.
 
-**A node keeps some of that for itself.** Measured idle on an empty cluster, a
-control plane's cgroup held 2956MiB and a worker's 1231MiB — the control plane
-carries etcd, the API server, the controller-manager and the scheduler as
-static pods, and a static pod has no memory request, so nothing else accounts
-for it. `KINC_NODE_RESERVED_MEMORY` and `KINC_NODE_RESERVED_CPU` default to
+**A limited node keeps some of that for itself.** Measured idle on an empty
+cluster, a control plane's cgroup held 2956MiB and a worker's 1231MiB.
+`KINC_NODE_RESERVED_MEMORY` and `KINC_NODE_RESERVED_CPU` default to
 `2Gi`/`500m` on a control plane and `1Gi`/`200m` on a worker for that reason.
+They apply only to a node with a limit; an unlimited node reserves nothing.
 
 So a node needs to be larger than its reserve, and kinc refuses to start one
 that is not.
@@ -898,9 +1019,12 @@ every pod in one pid namespace, and podman caps a container at 2048 processes
 unless told otherwise — a number a busy node reaches on its own, at which point
 whatever forks next is what fails, anywhere on the node. The quadlets therefore
 set `PidsLimit=-1`, and the limit is applied per pod instead, by the kubelet's
-`podPidsLimit` (4096). Two pods inside their own limits already exceed 2048. **On a 2 CPU / 4G VM a kinc control plane does not fit in 2G**: the
-honest shapes are one node, or an asymmetric split such as 3G for the control
-plane and 1G for a worker.
+`podPidsLimit` (4096). Two pods inside their own limits already exceed 2048.
+
+**On a 2 CPU / 4G VM, a kinc cluster is one node.** A control plane needs more
+than its 2Gi reserve plus the 832Mi its static pods request - about 3G - and a
+worker more than its 1Gi reserve: 2G is refused for a control plane, 1G for a
+worker, and a split that passes both leaves the worker next to nothing.
 
 ```bash
 ./tools/ci-verify-node-resources.sh default     # asked, enforced and advertised agree
@@ -916,27 +1040,33 @@ pods:
 
 | | CPU request | Memory request |
 |---|---|---|
-| kube-apiserver | 250m | none |
-| kube-controller-manager | 200m | none |
-| etcd | 100m | 100Mi |
-| kube-scheduler | 100m | none |
-| **Only on a control plane** | **650m** | **100Mi** |
+| kube-apiserver | 250m | 512Mi |
+| kube-controller-manager | 200m | 128Mi |
+| etcd | 100m | 128Mi |
+| kube-scheduler | 100m | 64Mi |
+| **Only on a control plane** | **650m** | **832Mi** |
 
-Everything else a node runs, antrea-agent at 400m among it, runs on both. So a
-control plane needs about 650m of CPU more than a worker before anything is
-scheduled, and roughly 100Mi more memory.
+The memory requests are kinc's own patches (see
+[Sizing the Control Plane](#sizing-the-control-plane)); kubeadm's are none,
+except 100Mi for etcd.
 
-**Reserve memory, size CPU.** Three of those four carry no memory request at
-all, so nothing accounts for them and the reserve has to. Every one of them
-carries a CPU request, which the scheduler can already see, so CPU needs no
-equivalent reserve - it needs a larger share. That is why the memory reserve
+antrea-agent, at 400m, runs on every node. The cluster's add-ons -
+antrea-controller at 200m and two CoreDNS pods at 100m each - landed on the
+control plane in CI as well, so before anything else was scheduled a control
+plane carried about 1050m of CPU against a worker's 400m, and 832Mi more
+memory.
+
+**Reserve memory, size CPU.** The static pods' memory requests are floors, not
+forecasts: what they hold beyond them is invisible to the scheduler, so the
+reserve has to account for it. Their CPU requests the scheduler already sees,
+so CPU needs no equivalent reserve - it needs a larger share. That is why the memory reserve
 differs by 1Gi between the roles while the CPU reserve differs by only 300m.
 
 Splitting a machine evenly therefore runs a control plane far closer to its
 ceiling than the number suggests. Measured on a 4 CPU / 8G VM at 2 CPU per node:
 the control plane advertised 1500m and 1450m of it was committed, so a single
-pod carrying a CPU request would not have scheduled there, while the worker sat
-at 72%. The same cluster unlimited reported 36% of 4 CPU, which is the same
+pod carrying a CPU request would not have scheduled there. The same cluster
+unlimited reported 36% of 4 CPU, which is the same
 fact with nothing to measure it against.
 
 Weight the split rather than dividing evenly. `KINC_NODE_*` applies to every
@@ -962,16 +1092,21 @@ running cluster, so stop its units first and let the volumes stand:
 
 ```bash
 systemctl --user stop kinc-default-control-plane.service kinc-default-w1.service
-KINC_NODE_MEMORY=5G ./tools/deploy.sh      # same volumes, same PKI, same cluster
+KINC_WORKERS=1 KINC_NODE_MEMORY=5G ./tools/deploy.sh   # same volumes, same PKI, same cluster
 ```
+
+`deploy.sh` renders every node from the variables it is given now, so give it
+everything the cluster was built with - the worker count above all: without
+`KINC_WORKERS=1` the worker's unit is removed and not rendered again. CI covers
+this for a single node; resuming workers this way is not tested.
 
 The cluster resumes rather than rebuilding: `/var/lib/kubeadm-initialized` is on
 a volume, so `kubeadm init` is skipped and the node comes back as the same node
 with the new figure in effect.
 
-**What the kubelet enforces, and what it does not.** On a rootless node the
-kubelet logs this once per start, and a `FailedNodeAllocatableEnforcement` event
-goes with it:
+**What the kubelet enforces, and what it does not.** On a host whose user
+manager delegates only systemd's default controllers, the kubelet logs this
+once per start, and a `FailedNodeAllocatableEnforcement` event goes with it:
 
 ```
 Failed to update Node Allocatable Limits ["kubepods"]:
@@ -986,7 +1121,16 @@ limit, `kubepods/memory.max` is the node's allocatable memory exactly, and
 uncompressible one, and CPU is bounded by the node unit's `CPUQuota` instead.
 
 Delegating `cpuset` is a host-side property of `user@.service`; a container
-cannot grant itself a controller.
+cannot grant itself a controller. This drop-in does it, and delegates `io` as
+well, which the nodes' `IOWeight` needs in order to take effect. CI's runners
+use it; it applies from your next login:
+
+```bash
+sudo mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nDelegate=cpu cpuset io memory pids\n' \
+  | sudo tee /etc/systemd/system/user@.service.d/10-kinc-delegate.conf
+sudo systemctl daemon-reload
+```
 
 
 Memory eviction is deliberately not configured, because a threshold would
@@ -1001,12 +1145,14 @@ small dedicated VM, where one node is most of the host, it approximates real
 pressure — still over-reporting by whatever the other nodes use. The cgroup
 does the bounding instead, reclaiming at `MemoryHigh` before killing at
 `MemoryMax`; if you run a single node on a dedicated VM, adding a threshold is
-reasonable as long as you know it tracks the VM.
+reasonable as long as you know it tracks the VM. Set it with
+`KINC_NODE_EVICTION_HARD` (e.g. `memory.available=500Mi`), which replaces the
+whole eviction map.
 
 ### Sizing the Control Plane
 
 kubeadm gives the control-plane static pods CPU requests and **no memory
-request at all**. A control plane therefore reads to the scheduler as a nearly
+request**, except 100Mi for etcd. A control plane therefore reads to the scheduler as a nearly
 empty node — the components are running and holding memory, but they have
 declared none of it — and work is placed against memory that is already spoken
 for. kinc ships four patches in `/etc/kinc/patches` that close that gap:
@@ -1034,11 +1180,15 @@ exactly when the cluster is busiest.
 A limit is yours to set once you have measured your own cluster. Put the
 numbers in your own patch directory and point `patches.directory` at it in a
 mounted `kubeadm.conf` — a mounted config replaces the baked one whole, these
-defaults included.
+defaults included. The directory has to be inside the node, which `deploy.sh`
+does not arrange - it mounts only `kubeadm.conf` - so add a volume for it in the
+node's `.container.d` drop-in. Patches apply at `kubeadm init`, so they reach
+new clusters only.
 
 Whatever you choose is checked at `kubeadm init`, by
 `kinc-check-pod-resources.sh`, against the allocatable this node actually
-advertises. Two different faults, refused for two different reasons:
+advertises. kube-scheduler's manifest is written after the check at init, so
+its numbers are checked from the next boot on. Two different faults, refused for two different reasons:
 
 - **A memory limit above allocatable** can never be honoured. The node runs out
   of memory before the container approaches its cgroup, so the kernel OOM-kills
@@ -1062,8 +1212,9 @@ rather than held down.
 A node comes back as the same node. `/etc/kubernetes` is a named volume, so the
 PKI, the kubeconfigs and the static pod manifests that are the control plane
 outlive the container; and each node has a fixed address, because that address
-is written into the API server's serving certificate, every kubeconfig and
-`--advertise-address`.
+is written into the API server's serving certificate and `--advertise-address`.
+Kubeconfigs name the control plane by hostname, which resolves to that address
+on the cluster's network.
 
 This matters without anyone restarting anything on purpose: `Restart=always` is
 in the quadlet, so a crash of the container's PID 1 is enough.
@@ -1075,16 +1226,18 @@ outlive the container they bound.
 A node also comes back at the configuration of the image it is now running,
 which matters where a restart crosses an image change: the node binaries and
 everything derived from them are the new image's, while the cluster's identity
-and contents are the ones it was built with. Provisioning that reads the
-environment or the image runs on every boot for that reason, and what is
-genuinely once per cluster - `kubeadm init`, the CA, etcd - stays once.
+and contents are the ones it was built with. Node resources, kubelet settings,
+the disk backstop and Faro's kubeconfig are rendered on every boot for that
+reason, and postinit re-runs when the image's provisioning differs. What
+preflight decides - the audit flags, whether Faro runs - is fixed when the
+cluster is created, like `kubeadm init`, the CA and etcd.
 
 ```bash
 ./tools/ci-verify-restart.sh default    # restarts every node, asserts it returns
 
 # The resource gate compares against what was asked for, so give it the same
 # variables the cluster was deployed with.
-KINC_NODE_MEMORY=2G KINC_NODE_CPUS=1 \
+KINC_NODE_MEMORY=5G KINC_NODE_CPUS=2 \
   ./tools/ci-verify-node-resources.sh default
 ```
 
@@ -1112,11 +1265,11 @@ owner-only:  /dev/kvm 0:65534      chown 107:107 -> EPERM
 both:        /dev/kvm 0:0          chown 107:107 -> OK
 ```
 
-`setup-kubevirt-host.sh` writes a udev rule owning the three devices as the kinc user's uid *and* primary gid, using numeric ids on purpose: udev resolves `OWNER=` through NSS at rule time and these rules fire on early-boot module loads. Owning them as `107` up front does **not** work — with a user namespace, host 107 maps to a subuid rather than to 107 inside.
+`setup-kubevirt-host.sh` writes a udev rule owning the three devices as the kinc user's uid *and* primary gid, using numeric ids on purpose: udev resolves `OWNER=` through NSS at rule time and these rules fire on early-boot module loads. Owning them as `107` up front does **not** work — inside the user namespace uid 107 is one of your subuids on the host, not host 107, so a device owned by host 107 is unmapped inside.
 
 **Modules.** `vhost_net` and `tun` must be loaded by the *host*. The device nodes are declared `static_node` by udev, so they exist from boot whether or not the module is loaded and `--device` will not fail on them — the fault surfaces much later. The container cannot load them either: autoload is a `request_module()` on behalf of the caller, needing `CAP_SYS_MODULE` against the host kernel, which a rootless user namespace never grants. The setup script loads them and persists that in `/etc/modules-load.d/`.
 
-`deploy.sh` checks all of this before it deploys, so a host that is not ready is named at deploy time rather than as an opaque chown error later.
+`deploy.sh` checks that the devices exist and are owned by your uid and gid, and that the modules are loaded, so most hosts that are not ready are named at deploy time rather than as an opaque chown error later. It does not try the chown itself; the check below does.
 
 **arm64 caveat.** The obvious check is misleading: a host can have a working `/dev/kvm` and still be unable to nest. A Raspberry Pi 4 (Cortex-A72) is bare ARMv8.0 — nested virtualisation needs ARMv8.4-NV, and arm64 KVM exposes no `nested` module parameter at all, so there is nothing to switch on:
 
@@ -1142,9 +1295,9 @@ done
 
 **Faro** is a Kubernetes resource monitoring library. kinc runs it as a **static
 pod**, which is a bootstrap instrument: the kubelet starts it from a manifest on
-disk, so it is watching from the moment the API server answers — before the
-scheduler exists, before RBAC bootstrap has run, and before anything could be
-deployed into the cluster. That window is what it is for:
+disk, so it is watching within seconds of the API server answering - in CI, at
+the moment the scheduler started - and its first list records everything
+created before it as `ADDED`. That window is what it is for:
 
 - Debugging initialization issues
 - Performance analysis
@@ -1176,7 +1329,7 @@ KINC_ENABLE_FARO=true CLUSTER_NAME=staging ./tools/deploy.sh
 
 **Default Behavior:**
 - **Disabled** in normal deployments (minimal overhead)
-- **Enabled** automatically in CI/CD (for validation)
+- **Enabled** explicitly in the CI jobs that test it, and in the release run
 
 **Configuration:**
 
@@ -1185,7 +1338,7 @@ Faro configuration and deployment are embedded in the kinc image:
 - **Config:** `build/kinc/etc/faro/config.yaml` - Defines what resources to monitor
 - **Deployment:** `build/kinc/etc/kubernetes/manifests/faro-bootstrap.yaml` - Static pod manifest
 
-When `KINC_ENABLE_FARO=true`, the preflight service copies the Faro manifest to `/etc/kubernetes/manifests/` during initialization, and Kubelet starts it as a static pod alongside the API server.
+When `KINC_ENABLE_FARO=true`, the preflight service copies the Faro manifest to `/etc/kubernetes/manifests/` during initialization, and Kubelet starts it as a static pod alongside the API server. Preflight runs when a cluster is created, so setting it for a cluster that is resumed changes nothing.
 
 **Access Faro Events:**
 
@@ -1222,9 +1375,11 @@ podman exec kinc-default-control-plane test -f /var/lib/kinc-initialized && echo
 
 ### View Logs
 
-Every kinc script writes a file under `/var/log/kinc/`, and that is the place
-to look — `kubeadm-init` in particular writes only there, so `journalctl -u
-kubeadm-init.service` shows two lines of systemd bookkeeping and nothing else.
+preflight, `kubeadm-init` and postinit write files under `/var/log/kinc/`, and
+that is the place to look for them — `kubeadm-init` in particular writes only
+there, so `journalctl -u kubeadm-init.service` shows two lines of systemd
+bookkeeping and nothing else. On a worker, `kubeadm-init.log` holds the
+`kubeadm join`, and there is no postinit log.
 
 ```bash
 # What the three init scripts said, in order
@@ -1233,16 +1388,19 @@ podman exec kinc-default-control-plane sh -c 'cat /var/log/kinc/kubeadm-init.log
 podman exec kinc-default-control-plane sh -c 'cat /var/log/kinc/kinc-postinit.log'
 ```
 
-preflight and postinit also go to the journal; the runtime and the kubelet only
-go there:
+preflight and postinit also go to the journal. The runtime, the kubelet and
+kinc's every-boot units - node resources, kubelet settings, disk, tunnel - go
+only there:
 
 ```bash
 podman exec kinc-default-control-plane journalctl -u kinc-preflight.service
 podman exec kinc-default-control-plane journalctl -u kinc-postinit.service
 podman exec kinc-default-control-plane journalctl -u crio.service
 podman exec kinc-default-control-plane journalctl -u kubelet.service
+podman exec kinc-default-control-plane journalctl -u kinc-node-resources.service
 
-# Everything any unit logged above warning, in order
+# Every error or fatal line from the kubelet and the other Go components, in
+# order. CRI-O and kinc's scripts log in other formats; read those above.
 podman exec kinc-default-control-plane sh -c \
   'journalctl --no-pager --boot | grep -E " [EF][0-9]{4} "'
 ```
@@ -1262,9 +1420,13 @@ reads.
 
 | Phase | What runs |
 |---|---|
-| Live | What needs a running cluster: initialization, the Antrea datapath, cross-node traffic, Faro, node resources, restart. |
+| Live | What needs a running cluster: initialization, the Antrea datapath, cross-node traffic, Faro, audit, node resources, restart. |
 | Capture | `ci-collect-diagnostics.sh`, `ci-collect-faro.sh` and `ci-collect-audit.sh` write the record; `cleanup.sh` then tears the cluster down. |
 | Analyse | `ci-analyse-capture.sh` runs everything that reads that record: whether every component settled, whether any denial persisted, whether anything logged a deprecation, and the run summary. |
+
+Some live checks run after the capture on purpose: in the multi-node job, the
+restart and re-provisioning checks follow it. The aarch64 and tunnel jobs have
+no analysis phase.
 
 The analysis phase reads a finished record by design. Whether something has
 stopped is silence measured against the end of the log, and the end of a log
@@ -1292,7 +1454,7 @@ the node's systemd:
 kubectl run nodeenv --image=busybox --restart=Never --rm -it \
   --overrides='{"spec":{"hostPID":true,"nodeName":"kinc-default-control-plane",
                 "containers":[{"name":"n","image":"busybox","securityContext":{"privileged":true},
-                "command":["sh","-c","tr \\0 \\n < /proc/1/environ"],
+                "command":["sh","-c","xargs -0 -n1 < /proc/1/environ"],
                 "stdin":true,"tty":true}]}}'
 ```
 
@@ -1311,13 +1473,14 @@ to get there.
 
 ### Logs from a CI run
 
-CI collects all of the above into artifacts on every run, passing or failing,
-so a red build does not need reproducing to be read. From a run page, under
-**Artifacts**:
+Most CI jobs upload all of the above as artifacts, passing or failing, so a red
+build does not need reproducing to be read. The exceptions are the tunnel job,
+which uploads nothing, and the aarch64 job, which uploads only
+`kinc-diagnostics-aarch64`. From a run page, under **Artifacts**:
 
 | Artifact | Contains |
 |---|---|
-| `kinc-diagnostics-<job>-<n>` | Per node: `kubelet.log`, `crio.log`, full boot `journal.txt`, `errors.log` (every line above warning), `kinc-scripts.log` (all three `/var/log/kinc/*.log`), failed units, `inspect.json`. Plus every pod's log, Antrea's `agentinfo`/`podinterface`/`ovsflows`, cluster state, and the host contract kinc was given. |
+| `kinc-diagnostics-<job>-<n>` | Per node: `kubelet.log`, `crio.log`, full boot `journal.txt`, `errors.log` (every klog-format error and fatal line), `kinc-scripts.log` (the `/var/log/kinc/*.log` files), `crun-wrapper.log`, `unit-status.txt`, failed units, `inspect.json`. Plus every pod's log, Antrea's `agentinfo`/`podinterface`/`ovsflows`, cluster state, and the host contract kinc was given. |
 | `audit-log-<job>-<n>` | The API-server audit log, if the cluster was deployed with `KINC_AUDIT_RESOURCES`. |
 | `faro-events-<job>-<n>` | Faro's captured events, if deployed with `KINC_ENABLE_FARO=true`. |
 | `run-summary-<job>-<n>` | Every error class in the run: how far into its component's life it last appeared, how often, how long since, and whether it is startup noise, a one-off, stopped or still going. Plus `deprecations-<cluster>.txt`, every deprecation any component logged, and for each one whether it is a finding or a known entry on the allowlist. |
@@ -1333,7 +1496,7 @@ no download to read.
 podman ps --filter "name=kinc" --format "table {{.Names}}\t{{.Ports}}"
 
 # Use a different cluster name or force a different port
-FORCE_PORT=6500 CLUSTER_NAME=myapp ./tools/deploy.sh
+FORCE_PORT=6450 CLUSTER_NAME=myapp ./tools/deploy.sh
 ```
 
 **IP forwarding disabled:**
@@ -1341,7 +1504,7 @@ FORCE_PORT=6500 CLUSTER_NAME=myapp ./tools/deploy.sh
 # Check status
 cat /proc/sys/net/ipv4/ip_forward
 
-# Enable
+# Enable, and see Prerequisites to keep it enabled
 sudo sysctl -w net.ipv4.ip_forward=1
 ```
 
@@ -1352,24 +1515,13 @@ The deploy script will exit if attempting multi-cluster deployment with insuffic
 ❌ CRITICAL: Multi-cluster deployment requires proper inotify limits
    Found 1 existing cluster(s)
 ```
+It counts running kinc node containers, so one two-node cluster reports 2.
 
-**Fix:**
-```bash
-# Increase inotify and kernel keyring limits
-sudo sysctl -w fs.inotify.max_user_watches=524288
-sudo sysctl -w fs.inotify.max_user_instances=2048
-sudo sysctl -w kernel.keys.maxkeys=1000
-sudo sysctl -w kernel.keys.maxbytes=25000
+**Fix:** raise them as in [Prerequisites](#prerequisites).
 
-# Make persistent
-echo 'fs.inotify.max_user_watches = 524288' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-echo 'fs.inotify.max_user_instances = 2048' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-echo 'kernel.keys.maxkeys = 1000' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-echo 'kernel.keys.maxbytes = 25000' | sudo tee -a /etc/sysctl.d/99-kubernetes.conf
-sudo sysctl -p /etc/sysctl.d/99-kubernetes.conf
-```
-
-**Or bypass (not recommended):**
+**Or bypass (not recommended).** This also skips the `openvswitch`/`geneve`
+module check, and a cluster without those modules reports success with CoreDNS
+stuck in ContainerCreating:
 ```bash
 KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=cluster02 ./tools/deploy.sh
 ```
@@ -1380,14 +1532,18 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=cluster02 ./tools/deploy.sh
 
 ### Minimum
 - **CPU:** 2 cores
-- **RAM:** 2GB per cluster
+- **RAM:** 4GB for a single-node cluster - an idle control plane holds about
+  3GB - and about 1.5GB more per worker
 - **Disk:** 5GB per cluster
-- **Podman:** 4.0+
-- **Kernel:** 5.10+ (user namespaces, cgroups v2)
+- **Podman:** CI runs 5.7. kinc's nodes are Quadlet units, which need at least
+  4.4, and use keys added after it, so an older 4.x may not render them
+- **Kernel:** 5.10+ (user namespaces, cgroups v2), with the `openvswitch` and
+  `geneve` modules
+- Everything under [Prerequisites](#prerequisites)
 
 ### Recommended for Multiple Clusters
 - **CPU:** 4+ cores
-- **RAM:** 4GB+ (2GB per cluster)
+- **RAM:** about 4GB per single-node cluster
 - **Inotify limits:** 524288 watches, 2048 instances
 - **Kernel keyring limits:** 1000 maxkeys, 25000 maxbytes
 
@@ -1416,15 +1572,20 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=cluster02 ./tools/deploy.sh
 # Deploy for testing
 USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 
-# Run full validation suite
+# Run the validation suite. It deploys its own `default` and six more clusters,
+# so remove the one above first, and raise the limits for multiple clusters.
+CLUSTER_NAME=default ./tools/cleanup.sh
 ./tools/run-validation.sh
 ```
 
 ### CI/CD
 
 kinc uses GitHub Actions:
-- **ci.yml:** Builds, deploys, and validates on every push
-- **release.yml:** Builds and publishes images on tags
+- **ci.yml:** builds, deploys and validates on every pull request and every push
+  to main
+- **release.yml:** on a `v*` tag, builds both architectures, deploys and soaks a
+  test cluster on each, then publishes the multi-arch image and the GitHub
+  release
 
 ---
 
@@ -1440,9 +1601,11 @@ THE SOFTWARE IS AI GENERATED AND PROVIDED “AS IS”, WITHOUT CLAIM OF COPYRIGH
 
 ## Credits
 
-- **Fedora:** The base image, and every package kinc runs — kubernetes, kubeadm,
-  cri-tools and cri-o all come from Fedora's own builds rather than upstream
-  binaries, which is what makes the image a normal `dnf install`
+- **Fedora:** The base image, and every package the node image installs —
+  kubernetes, kubeadm, cri-tools and cri-o all come from Fedora's own builds
+  rather than upstream binaries, which is what makes the image a normal
+  `dnf install`. The control-plane components and Antrea run as their upstream
+  container images
 - **KIND (Kubernetes IN Docker):** `build/Containerfile` is derived from kind's
   node base image — the configuration that lets systemd run as PID 1 in a
   container came from there. Apache-2.0; see [NOTICE](NOTICE)
