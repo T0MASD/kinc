@@ -992,7 +992,13 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
             restorecon -R "${WORKER_STATE}" "${STATE_DIR}/dropins" 2>/dev/null || true
         fi
 
-        sed -e "s/kinc-NODE_NAME_PLACEHOLDER/${WORKER_CONTAINER}/g" \
+        # Image= from KINC_IMAGE, as the control plane gets it above and as
+        # join-host.sh does. Without it a worker kept the template's
+        # localhost/kinc/node name (#82): a host that never built kinc failed to
+        # pull it, and one that had built kinc ran its local build beside a
+        # control plane on the published image.
+        sed -e "s|^Image=.*|Image=${IMAGE_NAME}|" \
+            -e "s/kinc-NODE_NAME_PLACEHOLDER/${WORKER_CONTAINER}/g" \
             -e "s/Volume=kinc-var-data:/Volume=${WORKER_CONTAINER}-var-data:/g" \
             -e "s/Volume=kinc-config:/Volume=kinc-${CLUSTER_NAME}-config:/g" \
             -e "s/kinc-var-data-volume.service/${WORKER_CONTAINER}-var-data-volume.service/g" \
