@@ -385,6 +385,8 @@ WORKER_CPUS="${KINC_WORKER_CPUS:-${KINC_NODE_CPUS:-}}"
 . "$(dirname "$0")/lib-node-limits.sh"
 # shellcheck source=tools/lib-kubeadm-conf.sh
 . "$(dirname "$0")/lib-kubeadm-conf.sh"
+# shellcheck source=tools/lib-render.sh
+. "$(dirname "$0")/lib-render.sh"
 
 # shellcheck source=tools/lib-virt-devices.sh
 . "$(dirname "$0")/lib-virt-devices.sh"
@@ -638,34 +640,50 @@ if [ -n "${KINC_API_EXTRA_SANS:-}" ]; then
 fi
 
 # Copy and customize container file
-sed -e "s/ContainerName=kinc-control-plane/ContainerName=kinc-${CLUSTER_NAME}-control-plane/g" \
-    -e "s/HostName=kinc-control-plane/HostName=kinc-${CLUSTER_NAME}-control-plane/g" \
-    -e "s/Volume=kinc-var-data:/Volume=kinc-${CLUSTER_NAME}-var-data:/g" \
-    -e "s/Volume=kinc-config:/Volume=kinc-${CLUSTER_NAME}-config:/g" \
-    -e "s/kinc-var-data-volume.service/kinc-${CLUSTER_NAME}-var-data-volume.service/g" \
-    -e "s/kinc-config-volume.service/kinc-${CLUSTER_NAME}-config-volume.service/g" \
-    -e "s/PublishPort=127.0.0.1:6443:6443\/tcp/PublishPort=127.0.0.1:${CLUSTER_PORT}:6443\/tcp/g" \
-    -e "s|CA_DIR_PLACEHOLDER|${STATE_DIR}/ca|g" \
-    -e "s|API_BIND_PLACEHOLDER|${API_BIND}|g" \
-    -e "s|WG_VOLUME_PLACEHOLDER|${WG_VOLUME}|g" \
-    -e "s|WG_PUBLISH_PLACEHOLDER|${WG_PUBLISH}|g" \
-    -e "s|ADVERTISE_VOLUME_PLACEHOLDER|${ADVERTISE_VOLUME}|g" \
-    -e "s|EXTRA_SANS_VOLUME_PLACEHOLDER|${EXTRA_SANS_VOLUME}|g" \
-    -e "s/NETWORK_UNIT_PLACEHOLDER/${NETWORK_UNIT}/g" \
-    -e "s|STORAGE_VOLUME_PLACEHOLDER|${CLUSTER_STORAGE}|g" \
-    -e "s|NODE_STORE_PLACEHOLDER|$(node_store "${CONTROL_PLANE_NAME}")|g" \
-    -e "s|CONTROL_PLANE_IP_PLACEHOLDER|${CONTROL_PLANE_IP}|g" \
-    -e "s/Volume=kinc-etc-kubernetes:/Volume=kinc-${CLUSTER_NAME}-etc-kubernetes:/g" \
-    -e "s|CLUSTER_SLICE_PLACEHOLDER|${CLUSTER_SLICE}|g" \
-    -e "s|NODE_LIMITS_PLACEHOLDER|${NODE_LIMITS}|g" \
-    -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
-    -e "s/kinc-etc-kubernetes-volume.service/kinc-${CLUSTER_NAME}-etc-kubernetes-volume.service/g" \
-    runtime/quadlet/kinc-control-plane.container > ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-
-if [ -n "$NODE_ENV" ]; then
-    sed -i "/^Environment=KUBECONFIG/a ${NODE_ENV%\\n}" \
-        ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
+# Mounted config is a volume the nodes deploy.sh creates mount; baked-in config
+# mounts nothing. Both wait on the config volume's unit, which is rendered in
+# either mode.
+if [[ "${USE_BAKED_IN_CONFIG:-}" == "true" ]]; then
+    CONFIG_MOUNT=""
+else
+    CONFIG_MOUNT="Volume=kinc-${CLUSTER_NAME}-config:/etc/kinc/config:ro,Z"
 fi
+CONFIG_DEP=" kinc-${CLUSTER_NAME}-config-volume.service"
+
+# What the control plane's environment carries besides its size. Faro and audit
+# are decided here, at render time, like everything else in the unit.
+CP_ENV=""
+[[ "${KINC_ENABLE_FARO:-false}" == "true" ]] && CP_ENV+="Environment=KINC_ENABLE_FARO=true"$'\n'
+[[ -n "${KINC_AUDIT_RESOURCES:-}" ]] && CP_ENV+="Environment=KINC_AUDIT_RESOURCES=${KINC_AUDIT_RESOURCES}"$'\n'
+CP_ENV+="$(printf '%b' "$NODE_ENV")"
+
+CP_PUBLISH="PublishPort=${API_BIND}:${CLUSTER_PORT}:6443/tcp"
+[ -n "$WG_PUBLISH" ] && CP_PUBLISH+=$'\n'"$WG_PUBLISH"
+
+render runtime/quadlet/kinc-node.container \
+    ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container \
+    "NODE_ROLE_PLACEHOLDER=Control Plane" \
+    "UNIT_DEPS_PLACEHOLDER=kinc-${CLUSTER_NAME}-var-data-volume.service${CONFIG_DEP}" \
+    "IMAGE_PLACEHOLDER=${IMAGE_NAME}" \
+    "NODE_CONTAINER_PLACEHOLDER=kinc-${CLUSTER_NAME}-control-plane" \
+    "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+    "VAR_DATA_VOLUME_PLACEHOLDER=kinc-${CLUSTER_NAME}-var-data" \
+    "ETC_KUBERNETES_VOLUME_PLACEHOLDER=kinc-${CLUSTER_NAME}-etc-kubernetes" \
+    "CONFIG_MOUNT_PLACEHOLDER=${CONFIG_MOUNT}" \
+    "ROLE_MOUNTS_PLACEHOLDER=Volume=${STATE_DIR}/ca:/etc/kinc/ca:ro,Z" \
+    "NODE_STORE_PLACEHOLDER=$(node_store "${CONTROL_PLANE_NAME}")" \
+    "STORAGE_VOLUME_PLACEHOLDER=${CLUSTER_STORAGE}" \
+    "WG_VOLUME_PLACEHOLDER=${WG_VOLUME}" \
+    "JOIN_CA_MOUNT_PLACEHOLDER=" \
+    "ADVERTISE_VOLUME_PLACEHOLDER=${ADVERTISE_VOLUME}" \
+    "EXTRA_SANS_VOLUME_PLACEHOLDER=${EXTRA_SANS_VOLUME}" \
+    "PUBLISH_PLACEHOLDER=${CP_PUBLISH}" \
+    "NETWORK_UNIT_PLACEHOLDER=${NETWORK_UNIT}" \
+    "NODE_IP_PLACEHOLDER=${CONTROL_PLANE_IP}" \
+    "NODE_ENV_PLACEHOLDER=${CP_ENV}" \
+    "CLUSTER_SLICE_PLACEHOLDER=${CLUSTER_SLICE}" \
+    "NODE_LIMITS_PLACEHOLDER=$(printf '%b' "$NODE_LIMITS")" \
+    || exit 1
 
 echo "✅ Quadlet files installed"
 
@@ -705,9 +723,6 @@ echo
 if [[ "${USE_BAKED_IN_CONFIG:-}" == "true" ]]; then
     echo "🔧 Step 4: Using baked-in configuration (skipping volume)"
     echo "📋 Baked-in config mode: Cluster will use baked-in config from image"
-    # Remove config volume dependency from Quadlet file
-    sed -i '/kinc-config-volume.service/d' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-    sed -i '/Volume=kinc-.*-config:/d' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
     echo "✅ Baked-in configuration mode enabled"
 else
     echo "🔧 Step 4: Preparing cluster configuration volume"
@@ -758,35 +773,12 @@ fi
 
 
 
-# Step 5: Update container file with cluster-specific settings
+# Step 5: Report what the control plane's unit carries. It was rendered whole in
+# step 2 - image, port, names, Faro and audit - so nothing is patched in here.
 echo
-echo "🔧 Step 5: Updating container file with cluster-specific settings"
-sed -i "s|Image=.*|Image=$IMAGE_NAME|g" ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-# Anchored on the ":6443/tcp" suffix, which is the API server's line and
-# nothing else. Left as "PublishPort=.*" this rewrites every published port
-# the quadlet carries, so a cluster that also publishes a WireGuard port
-# silently loses it here. The anchor has to tolerate the unsubstituted
-# CLUSTER_PORT placeholder, because this line is what replaces it.
-sed -i "s|^PublishPort=.*:6443/tcp$|PublishPort=${API_BIND}:${CLUSTER_PORT}:6443/tcp|" ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-sed -i "s|ContainerName=.*|ContainerName=kinc-${CLUSTER_NAME}-control-plane|g" ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-sed -i "s|HostName=.*|HostName=kinc-${CLUSTER_NAME}-control-plane|g" ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-
-# API-server audit logging, when asked for. Each entry is "<group>/<resource>";
-# the core group is empty, so "/pods". Unset, the API server starts with no
-# audit flags at all and the image is untouched - the same opt-in shape as Faro.
-if [[ -n "${KINC_AUDIT_RESOURCES:-}" ]]; then
-    echo "🔎 KINC_AUDIT_RESOURCES set - auditing: ${KINC_AUDIT_RESOURCES}"
-    sed -i "/^Environment=KUBECONFIG/a Environment=KINC_AUDIT_RESOURCES=${KINC_AUDIT_RESOURCES}" \
-        ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-fi
-
-# Conditionally add Faro environment variable if requested
-if [[ "${KINC_ENABLE_FARO:-false}" == "true" ]]; then
-    echo "🔍 KINC_ENABLE_FARO=true detected - enabling Faro event capture"
-    # Add environment variable to Quadlet file (after existing Environment lines)
-    sed -i '/^Environment=KUBECONFIG/a Environment=KINC_ENABLE_FARO=true' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-fi
-
+echo "🔧 Step 5: Control plane unit rendered with cluster-specific settings"
+[[ -n "${KINC_AUDIT_RESOURCES:-}" ]] && echo "🔎 KINC_AUDIT_RESOURCES set - auditing: ${KINC_AUDIT_RESOURCES}"
+[[ "${KINC_ENABLE_FARO:-false}" == "true" ]] && echo "🔍 KINC_ENABLE_FARO=true detected - enabling Faro event capture"
 echo "✅ Container file updated"
 
 # Step 6: Start services
@@ -996,36 +988,36 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
             restorecon -R "${WORKER_STATE}" "${STATE_DIR}/dropins" 2>/dev/null || true
         fi
 
-        # Image= from KINC_IMAGE, as the control plane gets it above and as
-        # join-host.sh does. Without it a worker kept the template's
-        # localhost/kinc/node name (#82): a host that never built kinc failed to
-        # pull it, and one that had built kinc ran its local build beside a
-        # control plane on the published image.
-        sed -e "s|^Image=.*|Image=${IMAGE_NAME}|" \
-            -e "s/kinc-NODE_NAME_PLACEHOLDER/${WORKER_CONTAINER}/g" \
-            -e "s/Volume=kinc-var-data:/Volume=${WORKER_CONTAINER}-var-data:/g" \
-            -e "s/Volume=kinc-config:/Volume=kinc-${CLUSTER_NAME}-config:/g" \
-            -e "s/kinc-var-data-volume.service/${WORKER_CONTAINER}-var-data-volume.service/g" \
-            -e "s/kinc-config-volume.service/kinc-${CLUSTER_NAME}-config-volume.service/g" \
-            -e "s|JOIN_DIR_PLACEHOLDER|${WORKER_STATE}/join|g" \
-            -e "s|JOIN_DROPIN_DIR_PLACEHOLDER|${STATE_DIR}/dropins/kubeadm-init|g" \
-            -e "s|POSTINIT_DROPIN_DIR_PLACEHOLDER|${STATE_DIR}/dropins/kinc-postinit|g" \
-            -e "s/NETWORK_UNIT_PLACEHOLDER/${NETWORK_UNIT}/g" \
-            -e "s|STORAGE_VOLUME_PLACEHOLDER|${CLUSTER_STORAGE}|g" \
-            -e "s|NODE_STORE_PLACEHOLDER|$(node_store "${WORKER_CONTAINER}")|g" \
-            -e "s|WORKER_IP_PLACEHOLDER|${WORKER_NODE_IP}|g" \
-            -e "s|WG_VOLUME_PLACEHOLDER||g" \
-            -e "s|CA_VOLUME_PLACEHOLDER||g" \
-            -e "s/Volume=kinc-etc-kubernetes:/Volume=${WORKER_CONTAINER}-etc-kubernetes:/g" \
-            -e "s|CLUSTER_SLICE_PLACEHOLDER|${CLUSTER_SLICE}|g" \
-            -e "s|NODE_LIMITS_PLACEHOLDER|${WORKER_NODE_LIMITS}|g" \
-            -e "s|VIRT_DEVICES_PLACEHOLDER|${VIRT_DEVICES}|g" \
-            -e "s/kinc-etc-kubernetes-volume.service/${WORKER_CONTAINER}-etc-kubernetes-volume.service/g" \
-            runtime/quadlet/kinc-worker.container > ~/.config/containers/systemd/${WORKER_CONTAINER}.container
-        if [ -n "$WORKER_NODE_ENV" ]; then
-            sed -i "/^Environment=KUBECONFIG/a ${WORKER_NODE_ENV%\\n}" \
-                ~/.config/containers/systemd/${WORKER_CONTAINER}.container
-        fi
+        # The same template and renderer as the control plane, so a worker
+        # cannot be given less of what was asked for - #82 was a worker render
+        # that never set Image=, and the renderer now refuses to write a unit
+        # with anything left unfilled.
+        render runtime/quadlet/kinc-node.container \
+            ~/.config/containers/systemd/${WORKER_CONTAINER}.container \
+            "NODE_ROLE_PLACEHOLDER=Worker Node" \
+            "UNIT_DEPS_PLACEHOLDER=${WORKER_CONTAINER}-var-data-volume.service${CONFIG_DEP}" \
+            "IMAGE_PLACEHOLDER=${IMAGE_NAME}" \
+            "NODE_CONTAINER_PLACEHOLDER=${WORKER_CONTAINER}" \
+            "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+            "VAR_DATA_VOLUME_PLACEHOLDER=${WORKER_CONTAINER}-var-data" \
+            "ETC_KUBERNETES_VOLUME_PLACEHOLDER=${WORKER_CONTAINER}-etc-kubernetes" \
+            "CONFIG_MOUNT_PLACEHOLDER=${CONFIG_MOUNT}" \
+            "ROLE_MOUNTS_PLACEHOLDER=Volume=${WORKER_STATE}/join:/etc/kinc/join:ro,Z
+Volume=${STATE_DIR}/dropins/kubeadm-init:/etc/systemd/system/kubeadm-init.service.d:ro,Z
+Volume=${STATE_DIR}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.service.d:ro,Z" \
+            "NODE_STORE_PLACEHOLDER=$(node_store "${WORKER_CONTAINER}")" \
+            "STORAGE_VOLUME_PLACEHOLDER=${CLUSTER_STORAGE}" \
+            "WG_VOLUME_PLACEHOLDER=" \
+            "JOIN_CA_MOUNT_PLACEHOLDER=" \
+            "ADVERTISE_VOLUME_PLACEHOLDER=" \
+            "EXTRA_SANS_VOLUME_PLACEHOLDER=" \
+            "PUBLISH_PLACEHOLDER=" \
+            "NETWORK_UNIT_PLACEHOLDER=${NETWORK_UNIT}" \
+            "NODE_IP_PLACEHOLDER=${WORKER_NODE_IP}" \
+            "NODE_ENV_PLACEHOLDER=$(printf '%b' "$WORKER_NODE_ENV")" \
+            "CLUSTER_SLICE_PLACEHOLDER=${CLUSTER_SLICE}" \
+            "NODE_LIMITS_PLACEHOLDER=$(printf '%b' "$WORKER_NODE_LIMITS")" \
+            || exit 1
 
         sed "s/VolumeName=kinc-var-data/VolumeName=${WORKER_CONTAINER}-var-data/g" \
             runtime/quadlet/kinc-var-data.volume > ~/.config/containers/systemd/${WORKER_CONTAINER}-var-data.volume
@@ -1033,11 +1025,6 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
         sed "s/VolumeName=kinc-etc-kubernetes/VolumeName=${WORKER_CONTAINER}-etc-kubernetes/g" \
             runtime/quadlet/kinc-etc-kubernetes.volume \
             > ~/.config/containers/systemd/${WORKER_CONTAINER}-etc-kubernetes.volume
-
-        if [[ "${USE_BAKED_IN_CONFIG:-}" == "true" ]]; then
-            sed -i '/kinc-config-volume.service/d' ~/.config/containers/systemd/${WORKER_CONTAINER}.container
-            sed -i '/Volume=kinc-.*-config:/d' ~/.config/containers/systemd/${WORKER_CONTAINER}.container
-        fi
 
         systemctl --user daemon-reload
         systemctl --user start ${WORKER_CONTAINER}.service

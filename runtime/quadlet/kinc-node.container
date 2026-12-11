@@ -1,0 +1,184 @@
+[Unit]
+Description=kinc Kubernetes NODE_ROLE_PLACEHOLDER Container (Quadlet Backend)
+Documentation=https://github.com/T0MASD/kinc
+After=network-online.target UNIT_DEPS_PLACEHOLDER
+Wants=network-online.target UNIT_DEPS_PLACEHOLDER
+
+# Every node of every cluster - a control plane or a worker, made by deploy.sh
+# or by join-host.sh - is rendered from this one file by render_node in
+# tools/lib-render.sh, which refuses to write a unit with anything left
+# unfilled. There used to be a template per role and a renderer per tool, and
+# they drifted: a worker kept the template's image name while the control plane
+# was given KINC_IMAGE, so a cluster ran two images and nothing failed (#82).
+
+[Container]
+Image=IMAGE_PLACEHOLDER
+ContainerName=NODE_CONTAINER_PLACEHOLDER
+HostName=NODE_CONTAINER_PLACEHOLDER
+
+SecurityLabelType=container_runtime_t
+
+# No pids cap on the node container, and the key is here because leaving it out
+# does not mean "no limit": podman applies its own default of 2048 to the
+# container's cgroup. The node is not one workload - it is CRI-O, the kubelet
+# and every pod scheduled onto it sharing one pid namespace - so 2048 is reached
+# by an ordinary node rather than a runaway one, and what breaks when it is
+# reached is whatever forks next.
+#
+# Measured on a consumer's eight-node cluster: one worker reached 2043 of 2048,
+# and the failures were a thread at a time in unrelated workloads - a log
+# shipper aborting in pthread_create, a git server unable to start a worker, a
+# database losing its connection handler. Another node of the same fleet, whose
+# quadlet this repo's tools/join-host.sh had written, was sitting at 433 of 2048
+# with no cap of its own and no warning that one existed.
+#
+# A node-wide cap is the wrong place for this limit in any case: it bounds CRI-O
+# and the kubelet along with the pods, so reaching it breaks the node rather
+# than the pod that forked. podPidsLimit (4096, in kubeadm.conf) is where the
+# limit belongs, applied per pod sandbox, where the offending container's fork
+# fails alone. Two busy pods inside their own limits already exceed 2048, which
+# is the whole problem. See [Service] below, which declines to set TasksMax for
+# the same reason.
+PidsLimit=-1
+
+
+# Security and privileges (rootless configuration)
+# The full capability set, because the cluster runs privileged pods. Antrea's
+# install-cni requests SYS_MODULE and its OVS container SYS_ADMIN, NET_ADMIN,
+# SYS_NICE and IPC_LOCK; a nested container can only hold what this container's
+# bounding set already holds, and short of that the nested runtime fails with
+# "capset: Operation not permitted" and the agent never starts. Rootless keeps
+# this bounded: these are capabilities inside the user namespace, where
+# container root maps to the invoking user on the host.
+# The KubeVirt devices are empty unless KINC_ENABLE_KUBEVIRT=true, and then
+# /dev/kvm, /dev/net/tun and /dev/vhost-net. Opt-in because --device on a device
+# that does not exist fails this unit at start rather than degrading, and not
+# every host has /dev/kvm. Passing only /dev/kvm is the trap worth avoiding: the
+# VM starts with an accelerated CPU and an emulated NIC, so it reads as working.
+# See tools/lib-virt-devices.sh for why ownership of those devices, not their
+# mode, is what makes them usable from a rootless node.
+PodmanArgs=--cap-add=all --device /dev/fuse VIRT_DEVICES_PLACEHOLDER --sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.keep_addr_on_down=1 --sysctl net.netfilter.nf_conntrack_tcp_timeout_established=86400 --sysctl net.netfilter.nf_conntrack_tcp_timeout_close_wait=3600
+
+# Tmpfs mounts (rootless configuration)
+Tmpfs=/tmp:rw,rprivate,nosuid,nodev,tmpcopyup
+# rshared: Antrea's agent needs network namespaces created inside the container
+# to be visible across the mount tree.
+Tmpfs=/run:rw,rshared,nosuid,nodev,tmpcopyup
+Tmpfs=/run/lock:rw,rprivate,nosuid,nodev,tmpcopyup
+
+# Volume mounts (rootless configuration)
+# rshared, not rslave. Antrea's agent only needs /var/run/netns to be shared OR
+# slave, so rslave satisfied it and the mount looked correct. A CSI node plugin
+# needs more: its container asks for a Bidirectional mount of
+# /var/lib/kubelet, and CRI-O refuses to create such a container unless the
+# path is on a SHARED mount - CreateContainer fails with
+#   "... is mounted on /var but it is not a shared mount"
+# so the plugin never starts and never registers with the kubelet. The driver
+# bind-mounts volumes INSIDE the node and the kubelet has to see them, so
+# propagation must travel container -> host; rslave only carries host -> container.
+Volume=VAR_DATA_VOLUME_PLACEHOLDER:/var:Z,rshared
+Volume=ETC_KUBERNETES_VOLUME_PLACEHOLDER:/etc/kubernetes:Z
+# The cluster's mounted kubeadm config, on a node deploy.sh creates in
+# mounted-config mode; nothing in baked-in mode or on a node join-host.sh adds.
+CONFIG_MOUNT_PLACEHOLDER
+# What makes this node the role it is.
+#
+# A control plane deploy.sh creates gets the cluster CA, minted before it starts
+# so that every join config can state its hash. kinc-preflight copies it into
+# /etc/kubernetes/pki, and kubeadm uses it as-is rather than creating its own.
+#
+# Every other node gets its join config, and the drop-ins that turn its
+# kubeadm-init into a join and its postinit into a no-op. Mounted twice because
+# systemd wants a drop-in under a .d directory named for its unit.
+ROLE_MOUNTS_PLACEHOLDER
+# This node's own image store.
+#
+# Separate from the user's podman store, which this used to mount directly -
+# that made the cluster's runtime and the host's podman two writers of one
+# store, let the cluster run any image on the host without pulling, and left
+# cluster images in a store the user prunes for their own reasons.
+#
+# One store per node. containers/storage is single-writer: each CRI-O keeps its
+# own layers.json and garbage-collects whatever it does not find referenced
+# there. Point two nodes at one directory and each deletes the other's layers -
+# the second node to start wins, and the first is left running containers whose
+# lower layers are gone. It does not fail loudly: paths still resolve from cache
+# while readdir returns nothing, so a container reports an empty rootfs and a
+# binary it shipped with becomes "no such file or directory".
+Volume=NODE_STORE_PLACEHOLDER:/root/.local/share/containers/storage:rw,Z
+# Cluster storage for local-path's PersistentVolumes. Also makes a PV survive a
+# restart: /tmp is a tmpfs in this container, so a volume under it was
+# RAM-backed.
+Volume=STORAGE_VOLUME_PLACEHOLDER:/tmp/kinc-storage:rw,Z
+# Antrea's OVS looks up its kernel module here. The module is loaded by the
+# host, and this mount is what lets the agent find and confirm it: modprobe
+# reads /lib/modules/$(uname -r), which the container does not otherwise have,
+# and install-cni exits non-zero when the lookup fails even though the module
+# is already loaded and visible at /sys/module/openvswitch.
+Volume=/lib/modules:/lib/modules:ro
+# This node's tunnel material, for a cluster that spans machines. Each node
+# container on a machine needs its own key and address, so this is per node.
+WG_VOLUME_PLACEHOLDER
+# A control plane joined by join-host.sh mounts the cluster's shared material
+# here, the same directory the first control plane was given. Empty for a
+# worker, which authenticates by the CA hash in its join config and holds none
+# of this.
+JOIN_CA_MOUNT_PLACEHOLDER
+# On the first control plane: the endpoint a joining node dials, and any further
+# names the API server must answer to.
+ADVERTISE_VOLUME_PLACEHOLDER
+EXTRA_SANS_VOLUME_PLACEHOLDER
+
+# Network configuration
+#
+# Only the first control plane publishes anything. Its API port is how kubectl
+# on the host reaches this cluster, and two ports are easy to confuse here: the
+# published one is chosen so two clusters do not collide, while what a node
+# inside the cluster dials is controlPlaneEndpoint, whose port is the one the
+# API server binds - 6443, always. It is bound to 127.0.0.1 unless the cluster
+# spans machines (KINC_API_BIND).
+#
+# It is also the node every other dials, so it is the one that publishes a
+# WireGuard port. Other nodes must not: they dial out, and publishing the port
+# there makes rootlessport compete with the in-container WireGuard for the same
+# UDP port, which presents as a tunnel that sends and never receives. A worker
+# publishes nothing at all - it is reached over the cluster network, and a
+# published port would answer before the node had joined anything.
+PUBLISH_PLACEHOLDER
+# The cluster's own network, so other nodes resolve this one by name.
+Network=NETWORK_UNIT_PLACEHOLDER
+
+# Fixed, because this node's identity is written down in terms of it - the API
+# server's serving certificate and --advertise-address on a control plane, and
+# the node-ip every node registers with. A restart that changes it makes those
+# describe a node that no longer exists.
+IP=NODE_IP_PLACEHOLDER
+
+# Environment variables
+Environment=container=podman
+Environment=KUBECONFIG=/etc/kubernetes/admin.conf
+NODE_ENV_PLACEHOLDER
+
+# Container startup command - use default entrypoint
+# Exec line removed - using default ENTRYPOINT from container image
+
+[Service]
+Restart=always
+RestartSec=10
+TimeoutStartSec=900
+TimeoutStopSec=180
+
+# The cluster's own cgroup, and this node's share of it.
+#
+# podman nests the container's payload cgroup under this unit's, so a limit
+# here bounds the node and everything scheduled onto it - the kubelet, CRI-O
+# and every pod - rather than any one process inside it.
+#
+# Both are filled in from what was asked for, and nothing at all is written
+# unless something was, so a cluster with no limits named behaves exactly as
+# before.
+Slice=CLUSTER_SLICE_PLACEHOLDER
+NODE_LIMITS_PLACEHOLDER
+
+[Install]
+WantedBy=default.target

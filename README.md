@@ -842,9 +842,10 @@ The host still needs what Antrea's datapath needs - `openvswitch` and `geneve`
 loaded, and the volume's mount shared. `deploy.sh` checks the modules; here
 both are your responsibility.
 
-CI does not run this command - the quadlets in `runtime/quadlet/` are the
-tested definition of a node, and this follows them. On an SELinux host add
-`--security-opt label=type:container_runtime_t`, as they do.
+CI does not run this command - `runtime/quadlet/kinc-node.container`, the one
+template every node is rendered from, is the tested definition of a node, and
+this follows it. On an SELinux host add
+`--security-opt label=type:container_runtime_t`, as it does.
 
 Give the node its own image store rather than mounting your podman store into
 it — see [Image Store](#image-store) for why that matters — and a volume for
