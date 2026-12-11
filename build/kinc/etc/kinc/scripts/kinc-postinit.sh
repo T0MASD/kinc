@@ -46,18 +46,15 @@ fi
 export KUBECONFIG=/etc/kubernetes/admin.conf
 
 # Wait for node to register (happens automatically when kubelet starts)
+# This node's own Node object, by name - it registers under its hostname - and
+# waited on as a condition: --for=create waits for it to appear, where a plain
+# 'kubectl wait' would fail at once with NotFound.
 log "Waiting for node to register with API server..."
-timeout_counter=0
-max_timeout=60
-while [ -z "$(kubectl get nodes -o name 2>/dev/null)" ]; do
-    log "Waiting for node registration... (${timeout_counter}s/${max_timeout}s)"
-    sleep 2
-    timeout_counter=$((timeout_counter + 2))
-    if [[ $timeout_counter -ge $max_timeout ]]; then
-        log "❌ Node failed to register within ${max_timeout} seconds"
-        exit 1
-    fi
-done
+if ! kubectl wait --for=create "node/$(hostname)" --timeout=60s >/dev/null; then
+    log "❌ Node $(hostname) did not register within 60 seconds"
+    kubectl get nodes -o wide 2>&1 | head -5 || true
+    exit 1
+fi
 log "✅ Node registered with API server"
 
 # Now complete the kubelet config upload phase that we skipped earlier

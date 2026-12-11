@@ -83,15 +83,15 @@ echo "✅ ${CLUSTER}: every node Ready again ($(kc get nodes --no-headers | wc -
 
 # A cluster whose control plane is up but whose workloads never came back is
 # not one that survived, so this asks about the pods rather than the nodes.
-deadline=$(( $(date +%s) + 300 ))
-until [ "$(kc get pods -n kube-system --no-headers 2>/dev/null | grep -cv 'Running\|Completed')" = "0" ]; do
-    if [ "$(date +%s)" -ge "$deadline" ]; then
-        echo "❌ ${CLUSTER}: kube-system did not settle after restart"
-        kc get pods -n kube-system -o wide || true
-        exit 1
-    fi
-    sleep 5
-done
-echo "✅ ${CLUSTER}: kube-system running again"
+# Every kube-system pod Ready - its own condition, and stricter than the
+# Running this used to count, since Running is not Ready. Pods that ran to
+# completion are left out: they never become Ready, and are not meant to.
+if ! kc wait --for=condition=Ready pod --all -n kube-system \
+       --field-selector=status.phase!=Succeeded --timeout=300s >/dev/null; then
+    echo "❌ ${CLUSTER}: kube-system is not Ready after restart"
+    kc get pods -n kube-system -o wide || true
+    exit 1
+fi
+echo "✅ ${CLUSTER}: kube-system Ready again"
 echo ""
 echo "✅ ${CLUSTER}: survived a restart of every node"
