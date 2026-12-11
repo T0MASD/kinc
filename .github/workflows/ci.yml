@@ -195,57 +195,14 @@ jobs:
           echo "✅ Deployment initiated"
         shell: bash
 
-      - name: Wait for cluster initialization (systemd-driven)
+      # deploy.sh does not return until kinc-postinit has written the marker -
+      # it waits for it, failing early if any init unit fails - so there is
+      # nothing left to wait for here. Asserted, not polled again.
+      - name: Initialization marker is present
         run: |
-          echo "=== Waiting for Cluster Initialization ==="
-          echo "Multi-service architecture: kinc-preflight → kubeadm-init → kinc-postinit"
-          echo ""
-          
-          max_wait=300
-          waited=0
-          
-          while [ $waited -lt $max_wait ]; do
-            # Check if container is running
-            if ! podman ps --format json | jq -e --arg n "kinc-default-control-plane" 'any(.[]; (.Names[]? // "") == $n)' >/dev/null; then
-              echo "❌ Container not running"
-              systemctl --user status kinc-default-control-plane.service --no-pager || true
-              exit 1
-            fi
-            
-            # Check if initialization complete
-            if podman exec kinc-default-control-plane test -f /var/lib/kinc-initialized 2>/dev/null; then
-              echo "✅ Cluster initialized (${waited}s)"
-              break
-            fi
-            
-            # Check if any service failed
-            if podman exec kinc-default-control-plane systemctl is-failed --quiet kinc-preflight.service 2>/dev/null || \
-               podman exec kinc-default-control-plane systemctl is-failed --quiet kubeadm-init.service 2>/dev/null || \
-               podman exec kinc-default-control-plane systemctl is-failed --quiet kinc-postinit.service 2>/dev/null; then
-              echo "❌ One or more services failed"
-              echo ""
-              echo "Service status:"
-              podman exec kinc-default-control-plane systemctl status kinc-preflight.service --no-pager || true
-              podman exec kinc-default-control-plane systemctl status kubeadm-init.service --no-pager || true
-              podman exec kinc-default-control-plane systemctl status kinc-postinit.service --no-pager || true
-              exit 1
-            fi
-            
-            if [ $((waited % 30)) -eq 0 ] && [ $waited -gt 0 ]; then
-              echo "  Still initializing... (${waited}/${max_wait}s)"
-            fi
-            
-            sleep 5
-            waited=$((waited + 5))
-          done
-          
-          if [ $waited -ge $max_wait ]; then
-            echo "❌ Timeout waiting for initialization"
-            exit 1
-          fi
-          
-          echo ""
-          echo "✅ Initialization complete"
+          podman exec kinc-default-control-plane test -f /var/lib/kinc-initialized \
+            || { echo "❌ deploy.sh returned without /var/lib/kinc-initialized"; exit 1; }
+          echo "✅ initialized"
         shell: bash
 
       - name: Verify multi-service architecture
@@ -908,61 +865,15 @@ jobs:
           echo "✅ Both cluster deployments initiated"
         shell: bash
 
-      - name: Wait for clusters initialization (systemd-driven)
+      # deploy.sh waited for each cluster's marker before returning; asserted
+      # here, not polled again.
+      - name: Initialization markers are present (both clusters)
         run: |
-          echo "=== Waiting for Both Clusters Initialization ==="
-          echo "Multi-service architecture: kinc-preflight → kubeadm-init → kinc-postinit"
-          echo ""
-          
           for cluster in default cluster01; do
-            echo "Waiting for cluster: $cluster"
-            max_wait=300
-            waited=0
-            
-            while [ $waited -lt $max_wait ]; do
-              # Check if container is running
-              if ! podman ps --format json | jq -e --arg n "kinc-${cluster}-control-plane" 'any(.[]; (.Names[]? // "") == $n)' >/dev/null; then
-                echo "❌ Container not running: kinc-${cluster}-control-plane"
-                systemctl --user status kinc-${cluster}-control-plane.service --no-pager || true
-                exit 1
-              fi
-              
-              # Check if initialization complete
-              if podman exec kinc-${cluster}-control-plane test -f /var/lib/kinc-initialized 2>/dev/null; then
-                echo "✅ Cluster '$cluster' initialized (${waited}s)"
-                break
-              fi
-              
-              # Check if any service failed
-              if podman exec kinc-${cluster}-control-plane systemctl is-failed --quiet kinc-preflight.service 2>/dev/null || \
-                 podman exec kinc-${cluster}-control-plane systemctl is-failed --quiet kubeadm-init.service 2>/dev/null || \
-                 podman exec kinc-${cluster}-control-plane systemctl is-failed --quiet kinc-postinit.service 2>/dev/null; then
-                echo "❌ One or more services failed in cluster '$cluster'"
-                echo ""
-                echo "Service status:"
-                podman exec kinc-${cluster}-control-plane systemctl status kinc-preflight.service --no-pager || true
-                podman exec kinc-${cluster}-control-plane systemctl status kubeadm-init.service --no-pager || true
-                podman exec kinc-${cluster}-control-plane systemctl status kinc-postinit.service --no-pager || true
-                exit 1
-              fi
-              
-              if [ $((waited % 30)) -eq 0 ] && [ $waited -gt 0 ]; then
-                echo "  Still initializing cluster '$cluster'... (${waited}/${max_wait}s)"
-              fi
-              
-              sleep 5
-              waited=$((waited + 5))
-            done
-            
-            if [ $waited -ge $max_wait ]; then
-              echo "❌ Timeout waiting for cluster '$cluster' initialization"
-              exit 1
-            fi
-            
-            echo ""
+            podman exec kinc-${cluster}-control-plane test -f /var/lib/kinc-initialized \
+              || { echo "❌ deploy.sh returned without ${cluster}'s /var/lib/kinc-initialized"; exit 1; }
+            echo "✅ ${cluster} initialized"
           done
-          
-          echo "✅ Both clusters initialized successfully"
         shell: bash
 
       - name: Verify multi-service architecture (both clusters)
