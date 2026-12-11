@@ -4,8 +4,12 @@ set -euo pipefail
 echo "🧹 kinc Rootless Cluster Cleanup"
 echo "================================"
 
-# Configuration: Cluster name
-CLUSTER_NAME="${CLUSTER_NAME:-default}"
+# Configuration: Cluster name, as an argument or CLUSTER_NAME.
+#
+# The argument used to be ignored: "cleanup.sh cluster01" cleaned the default
+# cluster and said so, and cluster01 was left running. CI called it that way
+# for its second cluster.
+CLUSTER_NAME="${1:-${CLUSTER_NAME:-default}}"
 echo "🏷️  Cleaning up cluster: $CLUSTER_NAME"
 
 STATE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/kinc/${CLUSTER_NAME}"
