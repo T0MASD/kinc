@@ -929,6 +929,16 @@ Each entry is `<group>/<resource>`; the core group is empty, so `/pods`. It
 takes effect when a cluster is created: passing it to a `deploy.sh` that
 resumes an existing cluster changes nothing.
 
+To audit exactly the resources Faro watches, derive the list from Faro's
+config. That needs mikefarah's yq v4 - Fedora's `yq` package; Debian and
+Ubuntu's `yq` is a different program, which the script refuses by name.
+Assign and export separately, so a failure stops here instead of leaving
+the variable empty and the cluster unaudited:
+
+```bash
+KINC_AUDIT_RESOURCES="$(./tools/faro-audit-resources.sh)" && export KINC_AUDIT_RESOURCES
+```
+
 **Why both, and what each answers:**
 
 Faro records what *changed* — it watches, so it sees creates, updates and

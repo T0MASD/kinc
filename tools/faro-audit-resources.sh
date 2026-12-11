@@ -24,8 +24,21 @@ CONFIG="${1:-build/kinc/etc/faro/config.yaml}"
 # and the API server starts with no audit flags at all. The cluster comes up
 # healthy and records nothing, which is the one outcome an audit setup must not
 # produce quietly.
+#
+# And checked for the right yq, not just one called yq. This needs mikefarah's
+# yq v4, which is what Fedora's yq package installs. Debian and Ubuntu's yq
+# package is a different program - a Python wrapper around jq - which takes
+# "eval" as a jq filter and prints only its own usage text, naming nothing
+# that says the wrong tool is installed (#88).
 command -v yq >/dev/null 2>&1 || {
-  echo "yq is required to read ${CONFIG}" >&2
+  echo "yq is required to read ${CONFIG}: mikefarah's yq v4 (https://github.com/mikefarah/yq)" >&2
+  exit 1
+}
+yq_version=$(yq --version 2>&1 || true)
+[[ "$yq_version" == *mikefarah/yq* && "$yq_version" =~ version\ v?4\. ]] || {
+  echo "this needs mikefarah's yq v4 (https://github.com/mikefarah/yq), and the yq on PATH is: ${yq_version}" >&2
+  echo "  Fedora's yq package is it; Debian and Ubuntu's is a different program." >&2
+  echo "  On those, install the upstream binary, or: snap install yq" >&2
   exit 1
 }
 
