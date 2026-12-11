@@ -808,25 +808,17 @@ CLUSTER_NAME=myapp ./tools/cleanup.sh
 - Keeps your own `.container.d` drop-ins
 - Reloads systemd
 
-### `run-validation.sh`
-Run full validation suite (7 clusters). CI does not run it. It deploys
-`CLUSTER_NAME=default` itself, so start with no `default` cluster, and with the
-limits multiple clusters need. Its T3 mounts the host's podman store into the
-node, which [Image Store](#image-store) explains not to do elsewhere:
+### Validating a cluster
+CI's own checks run against any cluster you deploy, by name:
 
 ```bash
-./tools/run-validation.sh
-
-# Skip cleanup for manual inspection
-SKIP_CLEANUP=true ./tools/run-validation.sh
+./tools/ci-verify-init.sh default       # every init service reached its milestone
+./tools/ci-verify-restart.sh default    # restarts every node, asserts it returns
 ```
 
-**Tests:**
-- T1: Baked-in config (deploy.sh)
-- T2: Mounted config - 5 concurrent clusters (deploy.sh)
-- T3: Direct podman run (baked-in config)
-- Multi-service architecture verification
-- Complete cleanup
+They are what every CI job runs, so a cluster that passes them has passed what
+a pull request has to. The full suite - multi-node, the tunnel, resource limits,
+resumed clusters - is `.github/workflows/ci.yml`, and runs on every pull request.
 
 ---
 
@@ -1577,10 +1569,8 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=cluster02 ./tools/deploy.sh
 # Deploy for testing
 USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 
-# Run the validation suite. It deploys its own `default` and six more clusters,
-# so remove the one above first, and raise the limits for multiple clusters.
-CLUSTER_NAME=default ./tools/cleanup.sh
-./tools/run-validation.sh
+# Check it the way CI does (see Validating a cluster)
+./tools/ci-verify-init.sh default
 ```
 
 ### CI/CD
