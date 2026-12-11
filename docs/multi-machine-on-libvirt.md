@@ -91,8 +91,8 @@ The 25 Gbit/s figure is VM to VM through a hypervisor bridge, so it is memory
 bandwidth rather than a wire. It is the right comparison for two nodes on one
 machine and the wrong one for a 25 GbE fabric.
 
-For ugnis none of this mattered: wifi caps the path at ~60 Mbit/s, two orders
-of magnitude below the cipher ceiling, so encryption is free there and the
+For ugnis none of this mattered: wifi caps the path at ~60 Mbit/s, about thirty
+times below the cipher ceiling, so encryption is free there and the
 tunnel is the obvious choice. For study-pc ↔ oras either would do; routed was
 chosen because it also makes a node's address its real address.
 
@@ -114,11 +114,14 @@ and must match everywhere.
 The node subnet is the one people get wrong. kinc derives it from the published
 API port unless told otherwise, so on several machines leaving it implicit
 means giving each machine a different externally visible port. Set
-`KINC_NODE_SUBNET`.
+`KINC_NODE_SUBNET` for `deploy.sh`; on a joining machine the subnet is
+`join-host.sh`'s third argument.
 
 Note what the ugnis column says: its nodes still get podman addresses
 (`10.89.51.x`), and those addresses are never used between machines. The
-node's *identity* is its tunnel address, set from `/etc/kinc/wg/address`.
+node's *identity* is its tunnel address: `wg0` takes it from
+`/etc/kinc/wg/address`, and a joining node registers with the node-address in
+its `join-host.sh` node-spec, which has to be the same address.
 
 ---
 
@@ -127,13 +130,14 @@ node's *identity* is its tunnel address, set from `/etc/kinc/wg/address`.
 ### 1. An L2 segment between the routed machines
 
 ```bash
-# On each host, with its own and the other's LAN address:
+# On each host, with its own and the other's LAN address, and an address of
+# its own on the segment (a different one per host):
 sudo ip link add vxlan0 type vxlan id 100 \
      local "$LOCAL" remote "$REMOTE" dstport 4789
 sudo ip link add br-vxlan type bridge
 sudo ip link set vxlan0 master br-vxlan
 sudo ip link set vxlan0 up && sudo ip link set br-vxlan up
-sudo ip addr add 10.78.0.41/24 dev br-vxlan
+sudo ip addr add "$SEGMENT_ADDR"/24 dev br-vxlan
 ```
 
 Give each VM a second NIC on `br-vxlan` and a static address on `10.78.0.0/24`.
@@ -141,7 +145,10 @@ Give each VM a second NIC on `br-vxlan` and a static address on `10.78.0.0/24`.
 **MTU.** VXLAN costs 50 bytes, so the segment runs at 1450. Put WireGuard under
 it as well and it is 1390 (1500 → 1440 → 1390), verified by DF probe: a 1362
 payload passes, 1363 is rejected. Everything on the segment, VM NICs included,
-has to agree.
+has to agree - and that includes kinc's node network, which takes its MTU from
+the VM's default-route interface (libvirt `default`, 1500) unless told
+otherwise. Set `KINC_NODE_MTU=1450` (1390 over WireGuard) for `deploy.sh` and
+`join-host.sh`, or the node network and Antrea's tunnel are sized for 1500.
 
 **Do not bridge the hypervisors' `default` networks.** Both are
 `192.168.122.1/24` with their own dnsmasq; bridging them puts two DHCP servers
@@ -166,7 +173,8 @@ Afterwards each VM routes its peers' node subnets over the segment:
   trusted: kincv0 enp2s0
 ```
 
-Three things this gets right that a hand-rolled version usually does not:
+Three things this gets right that a hand-rolled version usually does not, and
+one it leaves to you:
 
 - **It is a service, not a one-shot.** podman's rootless namespace is created
   with the first container and destroyed with the last, taking the veth and its
@@ -186,7 +194,10 @@ Three things this gets right that a hand-rolled version usually does not:
   namespace looking for a return route that only exists for the peer subnets. The
   request arrives, the reply is dropped, and the address reads as a backend that
   is up and answering nothing. Every network clients arrive from belongs in the
-  same exemptions and routes as the peers.
+  same exemptions and routes as the peers: add it to `NODE_SUPERNETS` when
+  running `install-node-veth.sh` - setting the variable replaces its default of
+  `10.89.0.0/16 10.99.0.0/16`, so restate those - and give the client network a
+  route back to the node subnet via the VM.
 
 ### 3. The gateway, for the tunnelled machine
 
@@ -196,13 +207,25 @@ subnets the veths already expose:
 
 ```bash
 sudo ip link add wg-gw type wireguard
-sudo wg set wg-gw listen-port 51820 private-key /path/to/gw.key \
-     peer "$CP3_PUB" allowed-ips "10.99.0.3/32" persistent-keepalive 25
+# The key through a pipe, opened by the same root shell (sudo would close it):
+sudo bash -c 'wg set wg-gw listen-port 51820 private-key <(cat /path/to/gw.key)'
+sudo wg set wg-gw peer "$CP3_PUB" allowed-ips "10.99.0.3/32" persistent-keepalive 25
 sudo wg set wg-gw peer "$W3_PUB"  allowed-ips "10.99.0.4/32"
 sudo ip addr add 10.99.0.254/24 dev wg-gw
 sudo ip link set wg-gw mtu 1420 up
 sudo sysctl -qw net.ipv4.ip_forward=1
 ```
+
+The key goes in through a pipe because Ubuntu 26.04's AppArmor profile for
+`wg` refuses a key file outside `/etc/wireguard`, reporting only
+`fopen: Permission denied` - and the rest of the commands then bring `wg-gw`
+up without a key. Check that `wg show wg-gw private-key` is not `(none)`.
+
+Around it, three things the tunnel does not provide: routes on the hypervisor
+to each routed node subnet; a route on each routed VM to `10.99.0.0/24` via the
+gateway; and, in each tunnelled node's `peers` file, a line for the gateway
+whose allowed-ips cover the routed subnets. `kinc-tunnel-mesh.py` writes only
+node-to-node peers, so that line is written by hand.
 
 It lives on the **hypervisor**, not in a VM, because the tunnelled side's VMs
 sit behind their own libvirt NAT and can only dial outbound to a LAN address.
@@ -216,8 +239,9 @@ carries nothing.
 tunnelled node was silently dropped: netavark masqueraded it to the veth
 transit address, which is not in that peer's `allowed-ips`, so WireGuard
 discarded it at ingress — invisible even to tcpdump on `wg0` at the far end.
-The node stayed Ready throughout. Only `kubectl exec` surfaced it, because that
-is the one path that runs API server → kubelet.
+The node stayed Ready throughout. Only `kubectl exec` surfaced it, because it
+runs API server → kubelet, as `logs`, `attach` and `port-forward` do; a node's
+heartbeats go the other way.
 
 ### 4. A name for the control plane
 
@@ -260,7 +284,8 @@ once, so that each failure had exactly one candidate cause.
 ```
 
 5m37s from nothing to a Ready control plane, with audit and Faro capturing from
-the first node. The endpoint is a **name** from the very first `kubeadm init` —
+the first node. The endpoint is a **name** from the very first `kubeadm init` -
+`deploy.sh` with `KINC_ADVERTISE` pointing at a file holding `api.kinc` -
 that decision cannot be made later without surgery, and the whole second half
 of this document is about why.
 
@@ -274,7 +299,10 @@ of this document is about why.
   all ready at 16:36:27
 ```
 
-80 seconds. Nodes carry no role until one is applied from the control plane —
+80 seconds. A worker joined on the machine that ran `deploy.sh` needs
+`KINC_NET=kinc-<cluster>`, so it uses that cluster's network rather than
+creating a second one on the same range. Nodes carry no role until one is
+applied from the control plane —
 `join-host.sh` holds no cluster credentials by design, so it cannot label its
 own node (NodeRestriction forbids it). It prints the command instead.
 
@@ -340,6 +368,14 @@ make that possible:
 A control-plane join with no material is refused outright rather than being
 allowed to mint its own CA, which is a split-brain that stays invisible until
 something tries to validate a token.
+
+To repeat it: copy `~/.local/share/kinc/<cluster>/ca` from the first machine to
+`~/kinc-ca` on the joining one (or point `KINC_CA_DIR` at it), and on an
+audited cluster export the same `KINC_AUDIT_RESOURCES` before `join-host.sh` -
+without it the new API server cannot find its audit policy and does not start.
+Joins work the next day because the bootstrap token in kinc's `kubeadm.conf`
+is fixed and never expires; on a cluster whose API is reachable beyond the
+machines you trust, that token is a credential to replace.
 
 ### A control plane and a worker over WireGuard
 
@@ -408,12 +444,16 @@ over.
 Restarting `kinc-dns-cp3` used to lose the cluster, and the reason is worth
 keeping. `wg0` lives inside the node container, so it dies with it. Bringing it
 up was preflight's job, and preflight is skipped on an already-initialised node
-via `ConditionPathExists` — **a unit skipped on an unmet condition reports
-success**. systemd showed a clean start, and the node came up with no tunnel.
+via `ConditionPathExists` — **a unit skipped on an unmet condition is not a
+failure**. systemd shows it inactive with "start condition unmet", nothing
+downstream notices, and the node came up with no tunnel.
 
 The fix is a separate `kinc-tunnel.service`, ordered before preflight, kubeadm
 and kubelet, with no init-marker condition, idempotent, and a no-op when there
-is no tunnel material:
+is no tunnel material. It now also fails when the key or the listen port did
+not take, so check `journalctl -u kinc-tunnel` first; the units after it are
+only ordered behind it, so they still start, and a join then waits out its
+discovery timeout:
 
 ```
   wg0 before restart: 10.99.0.3/24
@@ -466,7 +506,7 @@ on it:
   probe end 17:31:51 ticks_completed=18
 ```
 
-5 of 6 Ready for the full eight minutes, the only NotReady node being the one
+5 of 6 Ready for the seven minutes it was down, the only NotReady node being the one
 deliberately stopped. The failover is visible in the connection table: before
 the stop, cp1 held five connections to its own `10.89.43.2`; afterwards **no
 node anywhere holds a single connection to that address** — they are all on
@@ -474,7 +514,7 @@ node anywhere holds a single connection to that address** — they are all on
 
 | | one A record | three A records |
 |---|---|---|
-| nodes Ready after losing cp1 | 2 of 6, at t+78s | 5 of 6, for 8 minutes |
+| nodes Ready after losing cp1 | 2 of 6, at t+78s | 5 of 6, for 7 minutes |
 | healthz / writes | ok (via cp2) | ok, all 18 ticks |
 | connections to the dead address | every kubelet | none |
 
@@ -619,9 +659,13 @@ blind window. The cluster's audit record is complete; it is just distributed.
 Reading one node's file and concluding there was an outage would be wrong.
 
 Put Faro on a node that is not the one under test, or run it as a workload the
-scheduler can move. Collect audit from every control plane.
+scheduler can move - kinc has no option for either: its Faro is a static pod
+on the first control plane only, so this needs your own Faro deployment.
+Collect audit from every control plane: `ci-collect-audit.sh` reads only the
+first one's volume, and a joined control plane's log is in its own
+`<node>-var-data` volume, under `log/kubernetes/audit/`, on its own machine.
 
-**Finding 2 — this audit policy records no writes.**
+**Finding 2 — kinc's audit policy, by design, records no writes.**
 
 Searching the audit logs for the drain returned nothing, on either control
 plane. The policy is the reason, not a lost record: 23 rules, 22 of them
@@ -657,7 +701,10 @@ x509: certificate signed by unknown authority (possibly because of
 while `/healthz` returns 200 — the 200 from the new local API server, the
 failure from the old remote one. Both CAs are `CN=kubernetes`, so even the
 error text looks like one certificate. A name is cluster-wide state: tear down
-every machine and repoint the records before rebuilding.
+every machine and repoint the records before rebuilding. The rebuild mints a
+new CA, so also replace `~/kinc-ca` on every joining machine and use the new
+CA hash - a stale `~/kinc-ca` passes `join-host.sh`'s check and gives the
+joining control plane the old cluster's PKI.
 
 **A NIC on a segment with no DHCP server blocks boot.** It holds
 `network-online.target`, so sshd never starts. The VM answers ping and refuses
@@ -667,15 +714,18 @@ SSH, which looks like a broken sshd and is not.
 `ip route` or `ip addr` is undone on the next NM event — and on a fresh NIC, NM
 claims it, starts DHCP against a segment with no server, and clears the address
 when that fails, so it works for a minute and then vanishes. Use
-`nmcli con modify +ipv4.routes` and `ipv4.method manual`.
+`nmcli con modify +ipv4.routes` and `ipv4.method manual` - for the peer routes
+`install-node-veth.sh` prints as well, since it adds them with plain
+`ip route`.
 
 **firewalld reverting zone changes.** A runtime-only `--zone=trusted
 --change-interface` is undone by the next reload, and the symptom arrives much
 later as `host unreachable - admin prohibited filter`. Use `--permanent` and
 reload.
 
-**Kernel modules nothing loads.** `openvswitch` and `geneve` ship with the
-kernel but nothing loads them, and kinc tests for *loaded*. Use
+**Kernel modules nothing loads at boot.** `openvswitch` and `geneve` ship with
+the kernel but nothing loads them. `join-host.sh` now loads them for the
+current boot and `deploy.sh` refuses without them; persist them with
 `modules-load.d`.
 
 **A tool that is not in the node image.** `ping`, `openssl`, `etcdctl` and
@@ -684,7 +734,8 @@ is missing; use `curl` or bash's `/dev/tcp`. For etcd, `crictl exec` into the
 etcd static pod. `jq` and `yq` are present.
 
 **Nothing here survives a hypervisor reboot** unless it was made persistent.
-The VXLAN links and the gateway are runtime state.
+The VXLAN links, the gateway and its `ip_forward`, and the peer routes inside
+each VM are runtime state.
 
 ---
 
