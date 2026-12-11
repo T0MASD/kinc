@@ -55,30 +55,45 @@ echo "✅ xnode-server on ${server_node}, xnode-client on ${client_node}"
 # The body is checked, not just the exit status - 'agnhost connect' proves the
 # TCP connection and nothing about which pod answered, and on one node that is
 # the same result as on two.
+# Waited for, then asked once. Both pods being Ready does not mean the client's
+# node can reach the Service yet: its kube-proxy programs the Service's rules a
+# few seconds later, and a request in between is rejected - "Connection refused"
+# against the ClusterIP while the endpoint exists. One request sent the moment
+# the pods were Ready failed the tunnel job that way. So the condition is the
+# rules themselves: the client node's kube-proxy table holds the ClusterIP and
+# a DNAT to the server pod. The node is a container on this host, as it is in
+# CI, so its table is read directly.
+cluster_ip=$(kubectl -n "$NS" get service xnode-service -o jsonpath='{.spec.clusterIP}')
+server_ip=$(kubectl -n "$NS" get pod xnode-server -o jsonpath='{.status.podIP}')
+if podman container exists "$client_node" 2>/dev/null; then
+  polls=0
+  until rules=$(podman exec "$client_node" nft list table ip kube-proxy 2>/dev/null) \
+        && grep -qF "${cluster_ip} " <<<"$rules" \
+        && grep -qF "dnat to ${server_ip}:8080" <<<"$rules"; do
+    polls=$(( polls + 1 ))
+    if [ "$polls" -ge 60 ]; then
+      echo "❌ after 120s, kube-proxy on ${client_node} has not programmed xnode-service:"
+      grep -qF "${cluster_ip} " <<<"${rules:-}" || echo "     no rule for its ClusterIP ${cluster_ip}"
+      grep -qF "dnat to ${server_ip}:8080" <<<"${rules:-}" || echo "     no DNAT to the server pod ${server_ip}:8080"
+      exit 1
+    fi
+    sleep 2
+  done
+  echo "✅ kube-proxy on ${client_node} has programmed the Service:"
+  grep -F -e "${cluster_ip} " -e "dnat to ${server_ip}:8080" <<<"$rules" | sed 's/^[[:space:]]*/     /' | head -4
+else
+  echo "   (${client_node} is not a container on this host; its rules cannot be read from here)"
+fi
+
 # The exec's own status is kept, so a failed request is reported as a failed
 # request rather than as an empty body.
-#
-# Retried, a bounded number of times, when the request cannot be made at all.
-# Both pods being Ready does not mean the client's node has programmed the
-# Service yet: its kube-proxy does that a few seconds later, and a request in
-# between is rejected - "Connection refused" against the ClusterIP while the
-# endpoint exists. One request sent the moment the pods were Ready failed the
-# tunnel job that way, once in 28 runs. A wrong answer is not retried: that is
-# not a race.
-attempts=0
-until raw=$(kubectl -n "$NS" exec xnode-client -- \
-            sh -c 'wget -qO- --timeout=15 http://xnode-service:8080/hostname' 2>&1); do
-  attempts=$(( attempts + 1 ))
-  last_failure=$raw
-  if [ "$attempts" -ge 12 ]; then
-    echo "❌ cross-node request could not be made, after ${attempts} attempts: ${raw}"
-    kubectl -n "$NS" get endpointslices -l kubernetes.io/service-name=xnode-service \
-      -o json | jq -r '[.items[].endpoints[]? | {addresses, node: .nodeName}] | if length == 0 then "no endpoints" else . end'
-    exit 1
-  fi
-  sleep 5
-done
-[ "$attempts" -eq 0 ] || echo "   (answered on attempt $(( attempts + 1 )); the last failure was: ${last_failure})"
+if ! raw=$(kubectl -n "$NS" exec xnode-client -- \
+           sh -c 'wget -qO- --timeout=15 http://xnode-service:8080/hostname' 2>&1); then
+  echo "❌ cross-node request could not be made: ${raw}"
+  kubectl -n "$NS" get endpointslices -l kubernetes.io/service-name=xnode-service \
+    -o json | jq -r '[.items[].endpoints[]? | {addresses, node: .nodeName}] | if length == 0 then "no endpoints" else . end'
+  exit 1
+fi
 got=$(printf '%s' "$raw" | tr -d '[:space:]')
 if [ "$got" != "xnode-server" ]; then
   echo "❌ cross-node Service request returned '${got}' (wanted 'xnode-server')"
