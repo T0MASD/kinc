@@ -1516,10 +1516,10 @@ to get there.
 
 ### Logs from a CI run
 
-Most CI jobs upload all of the above as artifacts, passing or failing, so a red
-build does not need reproducing to be read. The exceptions are the tunnel job,
-which uploads nothing, and the aarch64 job, which uploads only
-`kinc-diagnostics-aarch64`. From a run page, under **Artifacts**:
+Every CI job uploads its diagnostics as an artifact, passing or failing, so a
+red build does not need reproducing to be read. One shared step
+(`.github/actions/capture`) does it for all of them, the same way; Faro's
+events and the audit log come from the jobs that turn them on. From a run page, under **Artifacts**:
 
 | Artifact | Contains |
 |---|---|

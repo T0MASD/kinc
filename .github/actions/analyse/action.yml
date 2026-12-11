@@ -1,0 +1,32 @@
+name: Analyse a capture
+description: >
+  Run every check that reads the finished capture, and upload the run summary
+  as an artifact named for the job.
+inputs:
+  name:
+    description: The job's name in artifact names, e.g. baked-in, resources-per-node.
+    required: true
+  clusters:
+    description: Space-separated cluster names the capture holds.
+    default: default
+runs:
+  using: composite
+  steps:
+    # The analysis phase: every check that reads the capture, after teardown.
+    # Why it runs on a finished record rather than a live cluster is in the
+    # script.
+    - name: Analyse capture
+      if: always()
+      run: ./tools/ci-analyse-capture.sh ${{ inputs.clusters }}
+      shell: bash
+
+    # Separate from the diagnostics upload, which ran before teardown: the
+    # summary is written after it and would otherwise miss the artifact.
+    - name: Upload run summary
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: run-summary-${{ inputs.name }}-${{ github.run_number }}
+        path: artifacts/summary/
+        if-no-files-found: warn
+        retention-days: 30
