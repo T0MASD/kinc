@@ -1025,38 +1025,28 @@ Volume=${STATE_DIR}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.serv
     # node once it registers.
     echo
     echo "⏳ Waiting for workers to register and become Ready"
-    KUBECONFIG_TMP=$(mktemp)
-    podman exec ${CONTROL_PLANE_NAME} cat /etc/kubernetes/admin.conf > "$KUBECONFIG_TMP"
-    sed -i "s|server: https://.*:6443|server: https://127.0.0.1:${CLUSTER_PORT}|g" "$KUBECONFIG_TMP"
+    # The control plane's own kubectl, so the waits below need nothing of the
+    # host's: --for=create is kubectl 1.31 and later, and this one is the
+    # cluster's version.
+    kc() { podman exec "${CONTROL_PLANE_NAME}" kubectl --kubeconfig /etc/kubernetes/admin.conf "$@"; }
 
     for i in $(seq 1 "$KINC_WORKERS"); do
         WORKER_CONTAINER="kinc-${CLUSTER_NAME}-w${i}"
-        # Registration first, then readiness. 'kubectl wait' on a node that does
-        # not exist yet fails immediately with NotFound rather than waiting, so
-        # a worker still joining fails the check instead of being waited for.
-        registered=false
-        for _ in $(seq 1 120); do
-            if kubectl --kubeconfig="$KUBECONFIG_TMP" get node "${WORKER_CONTAINER}" >/dev/null 2>&1; then
-                registered=true
-                break
-            fi
-            sleep 5
-        done
-        if [ "$registered" != true ]; then
+        # Registration first, then readiness, each a condition kubectl waits on.
+        # Plain 'kubectl wait' on a node that does not exist yet fails at once
+        # with NotFound; --for=create waits for it to appear.
+        if ! kc wait --for=create "node/${WORKER_CONTAINER}" --timeout=600s >/dev/null; then
             echo "❌ ${WORKER_CONTAINER} never registered with the API"
             # kubeadm writes to a file, not the journal, which holds only
             # systemd's own start and stop lines for this unit.
             podman exec ${WORKER_CONTAINER} cat /var/log/kinc/kubeadm-init.log || true
-            rm -f "$KUBECONFIG_TMP"
             exit 1
         fi
 
-        if ! kubectl --kubeconfig="$KUBECONFIG_TMP" wait --for=condition=Ready \
-             "node/${WORKER_CONTAINER}" --timeout=600s; then
+        if ! kc wait --for=condition=Ready "node/${WORKER_CONTAINER}" --timeout=600s; then
             echo "❌ ${WORKER_CONTAINER} registered but did not become Ready"
-            kubectl --kubeconfig="$KUBECONFIG_TMP" describe node "${WORKER_CONTAINER}" || true
+            kc describe node "${WORKER_CONTAINER}" || true
             podman exec ${WORKER_CONTAINER} cat /var/log/kinc/kubeadm-init.log || true
-            rm -f "$KUBECONFIG_TMP"
             exit 1
         fi
 
@@ -1069,40 +1059,25 @@ Volume=${STATE_DIR}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.serv
         # that answers `kubectl get nodes` and cannot yet move a packet, and
         # whatever runs next puts pods on it.
         #
-        # Existence first, then readiness, for the reason above: `kubectl wait`
-        # on a selector matching nothing fails rather than waits.
-        agent=""
-        for _ in $(seq 1 60); do
-            agent=$(kubectl --kubeconfig="$KUBECONFIG_TMP" get pod -n kube-system \
-                    -l app=antrea,component=antrea-agent \
-                    --field-selector "spec.nodeName=${WORKER_CONTAINER}" \
-                    -o name 2>/dev/null | head -1)
-            [ -n "$agent" ] && break
-            sleep 5
-        done
-        if [ -z "$agent" ]; then
-            echo "❌ no antrea-agent was ever scheduled onto ${WORKER_CONTAINER}"
-            kubectl --kubeconfig="$KUBECONFIG_TMP" get pod -n kube-system \
-                -l app=antrea,component=antrea-agent -o wide || true
-            rm -f "$KUBECONFIG_TMP"
-            exit 1
-        fi
-        if ! kubectl --kubeconfig="$KUBECONFIG_TMP" wait --for=condition=Ready \
-             "$agent" -n kube-system --timeout=300s; then
-            echo "❌ ${WORKER_CONTAINER} is Ready but its antrea-agent is not"
-            kubectl --kubeconfig="$KUBECONFIG_TMP" describe "$agent" -n kube-system || true
-            rm -f "$KUBECONFIG_TMP"
+        # The condition is the DaemonSet's own: as many agents available as the
+        # cluster has nodes, this one included. Not 'rollout status', which
+        # reads desiredNumberScheduled - a count the DaemonSet controller may
+        # not yet have raised for a node that registered a moment ago, so it
+        # could report done before this node's agent existed.
+        nodes=$(kc get nodes -o name | wc -l)
+        if ! kc wait --for=jsonpath='{.status.numberAvailable}'="${nodes}" \
+             ds/antrea-agent -n kube-system --timeout=600s >/dev/null; then
+            echo "❌ ${WORKER_CONTAINER} is Ready but antrea-agent is not available on all ${nodes} nodes"
+            kc get pod -n kube-system -l app=antrea,component=antrea-agent -o wide || true
             exit 1
         fi
 
         # NodeRestriction refuses every kubernetes.io and k8s.io label a kubelet
         # sets for itself, so the role is applied here, with the cluster's own
         # credentials, after the node has registered.
-        kubectl --kubeconfig="$KUBECONFIG_TMP" label node "${WORKER_CONTAINER}" \
-            node-role.kubernetes.io/worker= --overwrite >/dev/null
+        kc label node "${WORKER_CONTAINER}" node-role.kubernetes.io/worker= --overwrite >/dev/null
         echo "  ✅ ${WORKER_CONTAINER} Ready, role applied"
     done
-    rm -f "$KUBECONFIG_TMP"
     echo "✅ All workers joined"
 fi
 

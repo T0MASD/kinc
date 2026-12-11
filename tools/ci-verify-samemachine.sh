@@ -44,10 +44,8 @@ spec:
                 command: ["sleep","3600"]}]
 YAML
 
-for _ in $(seq 1 40); do
-  [ "$(kubectl -n "$NS" get pod sm-server sm-client --no-headers 2>/dev/null | awk '$3=="Running"' | wc -l)" = 2 ] && break
-  sleep 10
-done
+kubectl -n "$NS" wait --for=condition=Ready pod/sm-server pod/sm-client --timeout=400s >/dev/null \
+  || { echo "❌ sm-server and sm-client did not become Ready"; kubectl -n "$NS" get pod -o wide; exit 1; }
 
 # Assert the placement rather than trusting it: both pods on one node makes
 # every check below pass without the datapath under test being used.
@@ -87,10 +85,8 @@ spec:
   destination: {namespace: ${NS}, pod: sm-server}
   packet: {ipHeader: {protocol: 6}, transportHeader: {tcp: {dstPort: 8080}}}
 YAML
-for _ in $(seq 1 15); do
-  [ "$(kubectl get traceflow sm-trace -o jsonpath='{.status.phase}' 2>/dev/null)" = "Succeeded" ] && break
-  sleep 2
-done
+kubectl wait --for=jsonpath='{.status.phase}'=Succeeded traceflow/sm-trace --timeout=30s >/dev/null \
+  || echo "   traceflow did not succeed: $(kubectl get traceflow sm-trace -o jsonpath='{.status.phase} {.status.reason}' 2>/dev/null)"
 tun=$(kubectl get traceflow sm-trace -o json 2>/dev/null \
       | jq -r '[.status.results[]?.observations[]?.tunnelDstIP] | map(select(.)) | .[0] // ""')
 if [ -n "$tun" ]; then
