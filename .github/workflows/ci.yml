@@ -1279,7 +1279,10 @@ jobs:
           ./tools/cleanup.sh default || true
           ./tools/cleanup.sh cluster01 || true
           systemctl --user reset-failed || true
-          echo "✅ Cleanup complete"
+          # Both are gone, not just the one cleanup.sh defaults to.
+          left=$(podman ps -a --format '{{.Names}}' | grep -E '^kinc-(default|cluster01)-' || true)
+          [ -z "$left" ] || { echo "❌ still present after cleanup: $left"; exit 1; }
+          echo "✅ Cleanup complete: no node of either cluster remains"
         shell: bash
       # The analysis phase: every check that reads the capture, after teardown.
       # What belongs here and why is in the script - briefly, a question like
