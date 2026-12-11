@@ -61,7 +61,11 @@ allocatable_bytes() {
 
 echo "=== ${CLUSTER}: does a node restarted onto a new image adopt its configuration? ==="
 
-podman ps --format '{{.Names}}' | grep -qx "$CP" || { echo "❌ ${CP} is not running"; exit 1; }
+# Asked directly, as deploy.sh does: grep -q stops reading at its match, and
+# if podman is still writing rows it takes SIGPIPE, which pipefail turns into
+# "not running" for a node that is.
+[ "$(podman container inspect -f '{{.State.Running}}' "$CP" 2>/dev/null)" = true ] \
+    || { echo "❌ ${CP} is not running"; exit 1; }
 [ -f "$QUADLET" ] || { echo "❌ no quadlet at ${QUADLET}"; exit 1; }
 
 IMAGE_A=$(podman inspect "$CP" --format '{{.ImageName}}')
