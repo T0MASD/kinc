@@ -108,10 +108,15 @@ sed -i "s|^Image=.*|Image=${IMAGE_B}|" "$QUADLET"
 systemctl --user daemon-reload
 systemctl --user restart "${CP}.service"
 
+# No object to wait on while the API server is down, so the condition itself
+# is polled - and a timeout is a failure, named, not a reason to carry on into
+# assertions that would each fail for the same unstated cause.
+ready=false
 for _ in $(seq 1 36); do
-    kq get --raw /readyz >/dev/null 2>&1 && break
+    kq get --raw /readyz >/dev/null 2>&1 && { ready=true; break; }
     sleep 5
 done
+[ "$ready" = true ] || { fail "the API server was not ready within 180s of the restart"; exit 1; }
 
 # --- assert -----------------------------------------------------------------
 running=$(podman inspect "$CP" --format '{{.ImageName}}' 2>/dev/null)

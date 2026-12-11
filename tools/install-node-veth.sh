@@ -118,6 +118,17 @@ if command -v firewall-cmd >/dev/null 2>&1 && sudo firewall-cmd --state >/dev/nu
     echo "  trusted: $(sudo firewall-cmd --zone=trusted --list-interfaces)"
 fi
 
-sleep 12
+# kinc-node-veth.service is a loop (Type=simple), so enabling it returns at
+# once. Waited for instead: what its first pass establishes - kincv0 holding
+# this machine's transit address, and this machine's subnet routed to it.
+veth_up=false
+for _ in $(seq 1 30); do
+    if ip -4 -o addr show kincv0 2>/dev/null | grep -qF " ${HOST_ADDR}" \
+       && ip route show "$SUBNET" 2>/dev/null | grep -q "dev kincv0"; then
+        veth_up=true; break
+    fi
+    sleep 1
+done
+[ "$veth_up" = true ] || echo "  ⚠️  after 30s kincv0 does not hold ${HOST_ADDR} with ${SUBNET} routed to it: journalctl -u kinc-node-veth"
 echo "  $(hostname): $(systemctl is-active kinc-node-veth.service), kincv0=$(ip -4 -o addr show kincv0 2>/dev/null | awk '{print $4}')"
 ip route | grep "dev kincv0" | sed 's/^/    /'

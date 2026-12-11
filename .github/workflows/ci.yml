@@ -539,7 +539,7 @@ jobs:
           # Node exists (a plain wait fails at once with NotFound), then Ready.
           # The old loop counted Ready nodes and carried on after 15 minutes
           # whether or not it had seen two.
-          kubectl version --client | head -1
+          kubectl version --client
           kubectl wait --for=create node/kinc-default-control-plane node/kinc-default-w1 --timeout=900s
           kubectl wait --for=condition=Ready node/kinc-default-control-plane node/kinc-default-w1 --timeout=600s
           # join-host.sh cannot do this: it holds none of the cluster's
