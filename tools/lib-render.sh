@@ -44,3 +44,19 @@ render() {
     fi
     printf '%s\n' "$s" > "$out"
 }
+
+# render_node <record> <template> <output> NAME=value...
+#
+# Renders a node's unit as render does, and records what it was rendered from -
+# the template, the output and every value - in <record>. A unit is host state
+# that nothing else owns: a later fix to the template reaches new nodes only,
+# and a node keeps the file it was born with (#87). tools/node-refresh.sh reads
+# the record to render the same node from the current template, and says which
+# nodes are behind.
+render_node() {
+    local record="$1"
+    shift
+    render "$@" || return 1
+    mkdir -p "$(dirname "$record")"
+    printf '%s\0' "$@" > "$record"
+}
