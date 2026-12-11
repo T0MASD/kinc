@@ -42,8 +42,10 @@ Copyright The Antrea Authors
 Licensed under the Apache License, Version 2.0
 https://github.com/antrea-io/antrea
 
-  build/kinc/kinc/manifests/antrea-cni.yaml is Antrea's published manifest,
-  vendored unmodified.
+  build/kinc/kinc/manifests/antrea/antrea.yml is Antrea's published manifest,
+  vendored unmodified. kinc's changes to it - fully qualified image names and
+  memory requests and limits for the agent - are a kustomization beside it,
+  applied when the image is built.
 
 ================================================================================
 Kubernetes (kubeadm, kubelet, kubectl), CRI-O, crun, Podman, Fedora

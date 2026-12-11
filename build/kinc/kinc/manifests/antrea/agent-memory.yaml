@@ -1,0 +1,29 @@
+# Upstream ships a CPU request and NO memory request for the agent, so the
+# scheduler counts the cluster's CNI as zero memory on every node.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: antrea-agent
+  namespace: kube-system
+spec:
+  template:
+    spec:
+      containers:
+        # Measured on apps 2026-11-08: 178Mi peak working set over six days, of
+        # which only 64Mi is RSS - the rest is page cache, which cgroup v2
+        # reclaims at the limit rather than OOM-killing for. 384Mi is twice the
+        # peak and six times the resident set.
+        - name: antrea-agent
+          resources:
+            requests:
+              memory: 128Mi
+            limits:
+              memory: 384Mi
+        # 32Mi peak working set, 23Mi RSS. Flat - it is the OVS daemon, not the
+        # agent that watches the API.
+        - name: antrea-ovs
+          resources:
+            requests:
+              memory: 32Mi
+            limits:
+              memory: 128Mi
