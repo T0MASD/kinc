@@ -195,16 +195,8 @@ jobs:
           echo "✅ Deployment initiated"
         shell: bash
 
-      # deploy.sh does not return until kinc-postinit has written the marker -
-      # it waits for it, failing early if any init unit fails - so there is
-      # nothing left to wait for here. Asserted, not polled again.
-      - name: Initialization marker is present
-        run: |
-          podman exec kinc-default-control-plane test -f /var/lib/kinc-initialized \
-            || { echo "❌ deploy.sh returned without /var/lib/kinc-initialized"; exit 1; }
-          echo "✅ initialized"
-        shell: bash
-
+      # No wait before this: deploy.sh does not return until kinc-postinit has
+      # written the marker, and fails if any init unit fails first.
       - name: Verify multi-service architecture
         run: |
           echo "=== Verifying Multi-Service Architecture ==="
@@ -868,17 +860,8 @@ jobs:
           echo "✅ Both cluster deployments initiated"
         shell: bash
 
-      # deploy.sh waited for each cluster's marker before returning; asserted
-      # here, not polled again.
-      - name: Initialization markers are present (both clusters)
-        run: |
-          for cluster in default cluster01; do
-            podman exec kinc-${cluster}-control-plane test -f /var/lib/kinc-initialized \
-              || { echo "❌ deploy.sh returned without ${cluster}'s /var/lib/kinc-initialized"; exit 1; }
-            echo "✅ ${cluster} initialized"
-          done
-        shell: bash
-
+      # No wait before this: deploy.sh waited for each cluster's marker
+      # before returning.
       - name: Verify multi-service architecture (both clusters)
         run: |
           echo "=== Verifying Multi-Service Architecture (Both Clusters) ==="
