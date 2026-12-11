@@ -16,7 +16,7 @@ echo "╚═══════════════════════�
 echo ""
 
 # Test configuration
-KINC_IMAGE="${KINC_IMAGE:-localhost/kinc/node:v1.37.3}"
+KINC_IMAGE="${KINC_IMAGE:-localhost/kinc/node:v1.37.4}"
 echo "Using image: $KINC_IMAGE"
 echo ""
 

@@ -16,7 +16,7 @@
 # somebody's full laptop into cluster-wide eviction.
 set -euo pipefail
 
-IMAGE="${1:-localhost/kinc/node:v1.37.3}"
+IMAGE="${1:-localhost/kinc/node:v1.37.4}"
 SCRIPT_PATH=/etc/kinc/scripts/kinc-node-disk.sh
 DROPIN=/etc/kubernetes/kubelet.conf.d/21-kinc-node-disk.conf
 status=0
