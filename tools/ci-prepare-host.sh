@@ -84,8 +84,9 @@ else
     # Not fatal. This script runs under set -e and its job is to prepare a host,
     # not to decide that one is unusable: a manager that refuses to restart
     # leaves IOWeight unenforced, which the resources gate reports precisely.
+    # user@.service is Type=notify-reload: restart returns once the new manager is up,
+    # with its delegation in place, so the check below needs no wait.
     sudo systemctl restart "user@$(id -u).service" || true
-    sleep 2
     if [ -r "$_user_cg" ] && grep -qw io "$_user_cg"; then
       echo "✅ io delegated: $(tr ' ' ',' < "$_user_cg")"
     else

@@ -73,41 +73,20 @@ setup_configuration() {
     fi
 }
 
-# Wait for basic systemd services (not full system-running state to avoid circular dependency)
-log "Waiting for basic systemd services..."
-sleep 5
 
 # Setup and validate configuration
 log "Setting up cluster configuration..."
 CONFIG_FILE=$(setup_configuration)
 log "✅ Configuration ready: $CONFIG_FILE"
 
-# Wait for CRI-O to be ready
-log "Waiting for CRI-O to be ready..."
-timeout_counter=0
-max_timeout=60
-while ! systemctl is-active crio.service >/dev/null 2>&1; do
-    log "Waiting for CRI-O service... (${timeout_counter}s/${max_timeout}s)"
-    sleep 2
-    timeout_counter=$((timeout_counter + 2))
-    if [[ $timeout_counter -ge $max_timeout ]]; then
-        log "❌ CRI-O service failed to start within ${max_timeout} seconds"
-        exit 1
-    fi
-done
-
-# Wait for CRI-O socket
-log "Waiting for CRI-O socket..."
-timeout_counter=0
-while ! test -S /var/run/crio/crio.sock; do
-    log "Waiting for CRI-O socket... (${timeout_counter}s/${max_timeout}s)"
-    sleep 2
-    timeout_counter=$((timeout_counter + 2))
-    if [[ $timeout_counter -ge $max_timeout ]]; then
-        log "❌ CRI-O socket not available within ${max_timeout} seconds"
-        exit 1
-    fi
-done
+# CRI-O is ready before this runs: the unit is After= and Requires=crio.service,
+# and crio is Type=notify, signalling ready once its socket is serving. Asserted
+# rather than polled - not active, or no socket, means it failed.
+log "Checking CRI-O is ready..."
+systemctl is-active --quiet crio.service \
+    || { log "❌ crio.service is not active, though this unit is ordered after it"; exit 1; }
+test -S /var/run/crio/crio.sock \
+    || { log "❌ crio.service is active and /var/run/crio/crio.sock does not exist"; exit 1; }
 
 # Test CRI-O connectivity
 log "Testing CRI-O connectivity..."

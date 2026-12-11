@@ -745,20 +745,16 @@ else
     systemctl --user daemon-reload
     systemctl --user start kinc-${CLUSTER_NAME}-config-volume.service
     
-    # Wait for volume to actually be created (systemd-driven, not arbitrary sleep)
-    echo "Waiting for config volume to be created..."
-    max_wait=30
-    waited=0
-    while ! podman volume inspect kinc-${CLUSTER_NAME}-config >/dev/null 2>&1; do
-        if [ $waited -ge $max_wait ]; then
-            echo "❌ Timeout waiting for config volume creation"
-            systemctl --user status kinc-${CLUSTER_NAME}-config-volume.service --no-pager
-            exit 1
-        fi
-        sleep 1
-        waited=$((waited + 1))
-    done
-    echo "✅ Config volume created (${waited}s)"
+    # Nothing to wait for: the volume unit is a oneshot (Quadlet makes it
+    # Type=oneshot, RemainAfterExit=yes), and systemctl start returns only once
+    # its podman volume create has run. The volume exists now, or the start
+    # failed - asserted, not polled.
+    if ! podman volume inspect kinc-${CLUSTER_NAME}-config >/dev/null 2>&1; then
+        echo "❌ kinc-${CLUSTER_NAME}-config-volume.service started, and the volume does not exist"
+        systemctl --user status kinc-${CLUSTER_NAME}-config-volume.service --no-pager
+        exit 1
+    fi
+    echo "✅ Config volume created"
 
     # Generate cluster-specific kubeadm.conf, from the image's own unless
     # KINC_KUBEADM_CONF names one (see lib-kubeadm-conf.sh).
@@ -804,20 +800,13 @@ systemctl --user daemon-reload
 echo "Starting volume service..."
 systemctl --user start kinc-${CLUSTER_NAME}-var-data-volume.service
 
-# Wait for var-data volume to actually be created
-echo "Waiting for var-data volume to be created..."
-max_wait=30
-waited=0
-while ! podman volume inspect kinc-${CLUSTER_NAME}-var-data >/dev/null 2>&1; do
-    if [ $waited -ge $max_wait ]; then
-        echo "❌ Timeout waiting for var-data volume creation"
-        systemctl --user status kinc-${CLUSTER_NAME}-var-data-volume.service --no-pager
-        exit 1
-    fi
-    sleep 1
-    waited=$((waited + 1))
-done
-echo "✅ Var-data volume created (${waited}s)"
+# A oneshot, like the config volume's: it exists once start has returned.
+if ! podman volume inspect kinc-${CLUSTER_NAME}-var-data >/dev/null 2>&1; then
+    echo "❌ kinc-${CLUSTER_NAME}-var-data-volume.service started, and the volume does not exist"
+    systemctl --user status kinc-${CLUSTER_NAME}-var-data-volume.service --no-pager
+    exit 1
+fi
+echo "✅ Var-data volume created"
 
 echo "Starting control plane service..."
 if ! systemctl --user start kinc-${CLUSTER_NAME}-control-plane.service; then
@@ -843,30 +832,14 @@ echo "✅ Volume and container services started"
 echo
 echo "⏳ Step 7: Waiting for cluster initialization (systemd-driven)"
 
-# Wait for container service to be active and stable
-echo "Checking systemd service status..."
-max_wait=60
-waited=0
-while [ $waited -lt $max_wait ]; do
-    if systemctl --user is-active --quiet kinc-${CLUSTER_NAME}-control-plane.service; then
-        echo "✅ systemd service is active"
-        break
-    fi
-    if systemctl --user is-failed --quiet kinc-${CLUSTER_NAME}-control-plane.service; then
-        echo "❌ systemd service has failed"
-        systemctl --user status kinc-${CLUSTER_NAME}-control-plane.service --no-pager
-        exit 1
-    fi
-    echo "  Service not active yet (${waited}/${max_wait}s)..."
-    sleep 2
-    waited=$((waited + 2))
-done
-
-if [ $waited -ge $max_wait ]; then
-    echo "❌ Timeout waiting for systemd service to become active"
+# The container unit is Type=notify, so the start above returned once podman
+# reported the container running. Active now, or something stopped it since.
+if ! systemctl --user is-active --quiet kinc-${CLUSTER_NAME}-control-plane.service; then
+    echo "❌ kinc-${CLUSTER_NAME}-control-plane.service started, and is not active"
     systemctl --user status kinc-${CLUSTER_NAME}-control-plane.service --no-pager
     exit 1
 fi
+echo "✅ systemd service is active"
 
 # Wait for initialisation to complete. The marker is what says so: it is
 # written after postinit succeeds, and kinc-init.service is disabled - the live

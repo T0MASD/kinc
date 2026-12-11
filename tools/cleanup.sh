@@ -34,14 +34,12 @@ systemctl --user stop kinc-${CLUSTER_NAME}-var-data-volume.service kinc-${CLUSTE
 # The network outlives its containers, so it is stopped after them.
 systemctl --user stop kinc-${CLUSTER_NAME}-network.service 2>/dev/null || true
 
-# Wait for services to actually stop
-echo "Waiting for services to stop..."
-for i in {1..30}; do
-    if ! systemctl --user is-active kinc-${CLUSTER_NAME}-control-plane.service >/dev/null 2>&1; then
-        break
-    fi
-    echo "  Waiting for kinc-${CLUSTER_NAME}-control-plane.service to stop... ($i/30)"
-    sleep 1
+# systemctl stop returns once the stop job has finished, so a unit still active
+# now did not stop - it is not slow. Said, and cleanup carries on: what follows
+# removes the containers by force either way.
+for node in "${NODES[@]}"; do
+    systemctl --user is-active --quiet "${node}.service" \
+        && echo "⚠️  ${node}.service is still active after stop; its container is removed below"
 done
 
 # Force kill any remaining pasta processes
