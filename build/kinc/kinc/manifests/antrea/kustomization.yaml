@@ -1,0 +1,26 @@
+# Antrea's published manifest, untouched, and kinc's changes to it.
+#
+# antrea.yml is Antrea's release asset as published
+# (https://github.com/antrea-io/antrea/releases/download/v2.7.0/antrea.yml).
+# Upgrading Antrea is replacing that file; everything kinc changes is here,
+# where it can be read and carried forward, rather than edited into a 6,500-line
+# copy where the next upgrade would have to find it again.
+#
+# Rendered when the image is built (build/Containerfile), with the image's own
+# kubectl, into /kinc/manifests/antrea-cni.yaml - the file kinc-postinit applies
+# and kinc-provisioning-id hashes.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - antrea.yml
+
+# Fully qualified, so a pull does not depend on the host's unqualified-search
+# registries.
+images:
+  - name: antrea/antrea-agent-ubuntu
+    newName: docker.io/antrea/antrea-agent-ubuntu
+  - name: antrea/antrea-controller-ubuntu
+    newName: docker.io/antrea/antrea-controller-ubuntu
+
+patches:
+  - path: agent-memory.yaml

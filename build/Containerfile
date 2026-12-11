@@ -166,6 +166,20 @@ COPY kinc/etc/systemd/system/kinc-check-state.service /etc/systemd/system/kinc-c
 COPY --chmod=0755 kinc/etc/kinc/scripts/* /etc/kinc/scripts/
 COPY kinc/kinc/manifests/ /kinc/manifests/
 
+# Antrea's manifest is upstream's, untouched, plus kinc's kustomization
+# (kinc/kinc/manifests/antrea/). It is rendered here, with this image's own
+# kubectl, to the single file kinc-postinit applies and kinc-provisioning-id
+# hashes - so neither needs to know it was ever more than one file, and a
+# kustomization that does not render fails the build rather than a cluster.
+# The checks are the two things kinc changes: fully qualified images, and the
+# agent's memory request.
+RUN kubectl kustomize /kinc/manifests/antrea > /kinc/manifests/antrea-cni.yaml \
+    && rm -rf /kinc/manifests/antrea \
+    && ! grep -qE 'image: "?antrea/' /kinc/manifests/antrea-cni.yaml \
+    && grep -q 'image: docker.io/antrea/antrea-agent-ubuntu' /kinc/manifests/antrea-cni.yaml \
+    && grep -q 'memory: 384Mi' /kinc/manifests/antrea-cni.yaml \
+    && echo "✅ Antrea manifest rendered: $(grep -c '^kind:' /kinc/manifests/antrea-cni.yaml) objects"
+
 # Phase 2: Baked-in configuration with mounted config override
 # Baked-in config at /etc/kinc/kubeadm.conf (used when no mount provided)
 # Mounted config at /etc/kinc/config/kubeadm.conf (overrides baked-in if present)
