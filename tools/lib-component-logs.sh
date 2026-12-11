@@ -41,24 +41,34 @@ kinc_nodes() {
   fi
 }
 
-# Seconds since the earliest-started node container, i.e. the cluster's age.
-# Takes an optional cluster name, like kinc_nodes.
+# Seconds since the most recently started node container: how long the
+# cluster has had its current membership. Takes an optional cluster name, like
+# kinc_nodes.
+#
+# The youngest node, not the oldest. A worker joining is itself an event the
+# control plane reacts to - the DaemonSet controller logs "read version X is
+# not as new as written version Y" while it rolls kube-proxy and antrea-agent
+# onto the new node - and a capture is only conclusive once that reaction has
+# had time to be seen to stop. Measured from the oldest node, a run whose
+# worker joined four minutes after the control plane was captured 56s after
+# the join: the control plane was 305s old, the join's burst (x4 in 24s) was
+# 28s quiet, and the gate failed it as "still going".
 #
 # Read through jq rather than --format: podman's Go template prints a time with
 # a trailing zone name ("+0300 EEST") that date(1) refuses, while the JSON field
 # is RFC 3339, which both date(1) and a string comparison understand.
 kinc_cluster_age() {
-  local cluster="${1:-}" oldest="" started n
-  # Filtered, like kinc_nodes: with two clusters up, an unfiltered age is the
-  # older cluster's, and a caller waiting for the younger one to mature stops
-  # waiting immediately.
+  local cluster="${1:-}" newest="" started n
+  # Filtered, like kinc_nodes: with two clusters up, an unfiltered age is
+  # another cluster's, and a caller waiting for this one to mature waits for
+  # the wrong thing.
   for n in $(kinc_nodes "$cluster"); do
     started=$(podman inspect "$n" 2>/dev/null | jq -r '.[0].State.StartedAt')
     [ -z "$started" ] && continue
-    if [ -z "$oldest" ] || [[ "$started" < "$oldest" ]]; then oldest="$started"; fi
+    if [ -z "$newest" ] || [[ "$started" > "$newest" ]]; then newest="$started"; fi
   done
-  [ -z "$oldest" ] && return 1
-  echo $(( $(date +%s) - $(date -d "$oldest" +%s) ))
+  [ -z "$newest" ] && return 1
+  echo $(( $(date +%s) - $(date -d "$newest" +%s) ))
 }
 
 # Capture every pod log into <dir>/pod_<ns>_<pod>, and set KINC_UNREAD to the

@@ -57,8 +57,12 @@ collect() {
   #   capture age: 131s/150s
   #
   # for a wait whose only interesting output is how long it was.
+  # The age is the newest node's (kinc_cluster_age), so a worker that joined
+  # late is given the same time to settle as the control plane was. Age only
+  # grows, so the deadline is a guard against an unreadable start time, not a
+  # second limit: it is the most the wait could ever need, plus a minute.
   local age waited=0 deadline gave_up=0
-  deadline=$(( $(date +%s) + 300 ))
+  deadline=$(( $(date +%s) + ${KINC_CAPTURE_AGE:-150} + 60 ))
   while [ -n "$(kinc_nodes "$cluster")" ]; do
     age=$(kinc_cluster_age "$cluster" 2>/dev/null) || age=""
     [ -n "$age" ] && [ "$age" -ge "${KINC_CAPTURE_AGE:-150}" ] && break
