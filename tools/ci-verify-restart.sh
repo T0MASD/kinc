@@ -52,9 +52,11 @@ echo "   restarting: $(echo $nodes | tr '\n' ' ')"
 systemctl --user restart $(for n in $nodes; do printf '%s.service ' "$n"; done)
 
 # The API answering is the first thing that can be true, and it cannot be true
-# unless the PKI and the static pod manifests both survived.
+# unless the PKI and the static pod manifests both survived. /readyz, not
+# /healthz: ready to serve, not merely running. There is no object to wait on
+# while the API server is down, so this polls the condition itself.
 deadline=$(( $(date +%s) + 300 ))
-until kc get --raw=/healthz >/dev/null 2>&1; do
+until kc get --raw=/readyz >/dev/null 2>&1; do
     if [ "$(date +%s)" -ge "$deadline" ]; then
         echo "❌ ${CLUSTER}: the API server did not come back within 300s"
         podman exec "$CP" sh -c 'echo "   pki:       $(ls /etc/kubernetes/pki/*.crt 2>/dev/null | wc -l) certs"
