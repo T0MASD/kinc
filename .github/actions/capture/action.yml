@@ -1,0 +1,69 @@
+name: Capture a run
+description: >
+  Collect a cluster's diagnostics - and, when asked, Faro's events and the
+  API-server audit log - and upload them as artifacts named for the job.
+# One definition for every job, because seven copies drifted: three uploaded
+# artifacts/ with hidden files and three uploaded artifacts/diagnostics/ without
+# them, losing .captured-at; two used upload-artifact@v4 and the rest @v7; one
+# artifact had no run number; and the tunnel job collected and uploaded nothing.
+inputs:
+  name:
+    description: The job's name in artifact names, e.g. baked-in, resources-per-node.
+    required: true
+  clusters:
+    description: Space-separated cluster names to collect from.
+    default: default
+  faro:
+    description: Also collect and upload Faro's events.
+    default: "false"
+  audit:
+    description: Also collect and upload the API-server audit log.
+    default: "false"
+runs:
+  using: composite
+  steps:
+    - name: Collect diagnostics
+      if: always()
+      run: ./tools/ci-collect-diagnostics.sh ${{ inputs.clusters }}
+      shell: bash
+
+    - name: Upload diagnostics
+      if: always()
+      uses: actions/upload-artifact@v7
+      with:
+        name: kinc-diagnostics-${{ inputs.name }}-${{ github.run_number }}
+        path: artifacts/
+        # .captured-at records when observation ended, and every later
+        # reading of this capture measures "how long has this class been
+        # quiet" against it. upload-artifact drops dotfiles unless told
+        # otherwise, so a downloaded capture fell back to its newest log
+        # line - a floor on the end, not the end, which throws away real
+        # quiet and makes the same artifact answer differently later.
+        include-hidden-files: true
+        retention-days: 30
+
+    - name: Collect Faro events
+      if: always() && inputs.faro == 'true'
+      run: ./tools/ci-collect-faro.sh ${{ inputs.clusters }}
+      shell: bash
+
+    - name: Upload Faro events
+      if: always() && inputs.faro == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: faro-events-${{ inputs.name }}-${{ github.run_number }}
+        path: artifacts/faro/
+        retention-days: 30
+
+    - name: Collect audit log
+      if: always() && inputs.audit == 'true'
+      run: ./tools/ci-collect-audit.sh ${{ inputs.clusters }}
+      shell: bash
+
+    - name: Upload audit log
+      if: always() && inputs.audit == 'true'
+      uses: actions/upload-artifact@v7
+      with:
+        name: audit-log-${{ inputs.name }}-${{ github.run_number }}
+        path: artifacts/audit/
+        retention-days: 30
