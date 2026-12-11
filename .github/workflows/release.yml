@@ -184,15 +184,20 @@ jobs:
 
       # The one check a pull request cannot make. Judging whether a component
       # is *still* logging errors needs it to outlive its startup by about two
-      # of whatever period you mean to catch; a PR cluster lives ~100 seconds
-      # and cannot answer that. A release can wait, and this is the place the
-      # rhythm analysis earns its cost.
+      # of whatever period you mean to catch; a PR capture is taken at 150s and
+      # cannot answer that for slow faults. A release can wait, and this is the
+      # place the rhythm analysis earns its cost.
+      #
+      # Expressed as the age the collector waits for, not a sleep: time the
+      # gates above already took counts, and the age is the newest node's, so
+      # a worker that joined late still gets the whole soak. 350s is what the
+      # fixed 300s sleep this replaces came to: v1.37.4-1 captured with its
+      # newest node (w1) 347s old on arm64 and 348s on amd64.
       - name: Soak, then judge the logs
         run: |
           set -euo pipefail
           echo "=== Letting the cluster run so its record can be concluded from ==="
-          sleep 300
-          ./tools/ci-collect-diagnostics.sh test
+          KINC_CAPTURE_AGE=350 ./tools/ci-collect-diagnostics.sh test
           ./tools/ci-collect-audit.sh test
           ./tools/ci-collect-faro.sh test
         shell: bash

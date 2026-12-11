@@ -98,7 +98,7 @@ if [ "$OWN_CAP" -eq 1 ]; then
     exit 1
   fi
   if [ "$age" -lt "$SETTLE" ]; then
-    echo "   cluster is ${age}s old, waiting $(( SETTLE - age ))s so a recurring fault can appear"
+    echo "   newest node is ${age}s old, waiting $(( SETTLE - age ))s so a recurring fault can appear"
     sleep $(( SETTLE - age ))
   fi
 
@@ -260,7 +260,7 @@ if [ "$judged" -eq 0 ]; then
   echo "❌ no component outlived the ${STARTUP}s startup grace, so nothing could be"
   echo "   judged - this run proves nothing. Let the cluster run longer before"
   echo "   capturing: raise KINC_CAPTURE_AGE, which ci-collect-diagnostics.sh"
-  echo "   waits for (default ${KINC_CAPTURE_AGE:-150}s of cluster age)."
+  echo "   waits for (default ${KINC_CAPTURE_AGE:-150}s since the newest node started)."
   VERDICT=1
   exit 1
 fi
