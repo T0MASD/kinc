@@ -109,7 +109,11 @@ virt_devices_check "$tmp" >/dev/null 2>&1 && ok "own device accepted" \
 echo "── an unloaded module is reported, and a loaded one is not ──"
 virt_modules_check kinc_no_such_module >/dev/null 2>&1 && fail "accepted an absent module" \
                                                        || ok "absent module reported"
-present=$(ls /sys/module 2>/dev/null | head -1)
+# sed, not head: head exits after one line, and a listing of /sys/module is
+# over 4 KiB, so ls is still writing - it takes SIGPIPE and, under pipefail,
+# set -e ends the test here. Measured: 29 in 5000 runs failed with head -1,
+# none with sed -n 1p, which reads to the end.
+present=$(ls /sys/module 2>/dev/null | sed -n 1p)
 if [ -n "$present" ]; then
     virt_modules_check "$present" >/dev/null 2>&1 && ok "loaded module (${present}) accepted" \
                                                   || fail "reported a loaded module as absent"
