@@ -149,7 +149,9 @@ done
 if [ -n "$missing_modules" ]; then
   echo "❌ Kernel modules not available:$missing_modules"
   echo "   Antrea's datapath needs them, and a rootless container cannot load them"
-  echo "   To fix: sudo modprobe$missing_modules"
+  # -a: without it modprobe loads the first name and passes the rest to it as
+  # module parameters, so with both missing the hint loaded only openvswitch.
+  echo "   To fix: sudo modprobe -a$missing_modules"
   echo "   Persist: printf 'openvswitch\\ngeneve\\n' | sudo tee /etc/modules-load.d/kinc.conf"
   [ "${KINC_SKIP_SYSCTL_CHECKS:-false}" != "true" ] && exit 1
 else
