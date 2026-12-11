@@ -137,11 +137,10 @@ jobs:
         run: ./tools/ci-verify-no-deprecated-apis.sh
         shell: bash
 
-      # The same reason, and the same place: the kubeadm config exists twice
-      # and the two jobs below deploy different copies of it, so drift makes
-      # them disagree without either one failing.
-      - name: Check the two kubeadm configs agree
-        run: ./tools/ci-verify-config-drift.sh
+      # The same reason, and the same place: a template placeholder nothing
+      # substitutes is written out verbatim, and fails far from its cause.
+      - name: Every template placeholder is substituted
+        run: ./tools/ci-verify-placeholders.sh
         shell: bash
 
       # No cluster and no /dev/kvm needed - a runner has neither reliably, and
@@ -933,6 +932,12 @@ jobs:
           echo "=== Building kinc image with multi-service architecture ==="
           ./tools/build.sh
           echo "✅ Image built successfully"
+        shell: bash
+
+      # What this job deploys: the image's own kubeadm config with only the
+      # cluster's values substituted, or KINC_KUBEADM_CONF's.
+      - name: The mounted kubeadm config is the image's own
+        run: ./tools/ci-verify-kubeadm-conf.sh "$(sed -n 's/^IMAGE_NAME="\(.*\)"/\1/p' tools/build.sh)"
         shell: bash
 
       - name: Deploy clusters (mounted config)

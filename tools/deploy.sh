@@ -383,6 +383,8 @@ WORKER_CPUS="${KINC_WORKER_CPUS:-${KINC_NODE_CPUS:-}}"
 
 # shellcheck source=tools/lib-node-limits.sh
 . "$(dirname "$0")/lib-node-limits.sh"
+# shellcheck source=tools/lib-kubeadm-conf.sh
+. "$(dirname "$0")/lib-kubeadm-conf.sh"
 
 # shellcheck source=tools/lib-virt-devices.sh
 . "$(dirname "$0")/lib-virt-devices.sh"
@@ -667,68 +669,12 @@ fi
 
 echo "✅ Quadlet files installed"
 
-# Step 3: Prepare cluster configuration volume 
+# Step 3: Ensure image is available
+#
+# Before the config step: a mounted-config cluster's kubeadm config is read
+# from this image.
 echo
-if [[ "${USE_BAKED_IN_CONFIG:-}" == "true" ]]; then
-    echo "🔧 Step 3: Using baked-in configuration (skipping volume)"
-    echo "📋 Baked-in config mode: Cluster will use baked-in config from image"
-    # Remove config volume dependency from Quadlet file
-    sed -i '/kinc-config-volume.service/d' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-    sed -i '/Volume=kinc-.*-config:/d' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
-    echo "✅ Baked-in configuration mode enabled"
-else
-    echo "🔧 Step 3: Preparing cluster configuration volume"
-    # Create the config volume and copy kubeadm.conf into it
-    systemctl --user daemon-reload
-    systemctl --user start kinc-${CLUSTER_NAME}-config-volume.service
-    
-    # Wait for volume to actually be created (systemd-driven, not arbitrary sleep)
-    echo "Waiting for config volume to be created..."
-    max_wait=30
-    waited=0
-    while ! podman volume inspect kinc-${CLUSTER_NAME}-config >/dev/null 2>&1; do
-        if [ $waited -ge $max_wait ]; then
-            echo "❌ Timeout waiting for config volume creation"
-            systemctl --user status kinc-${CLUSTER_NAME}-config-volume.service --no-pager
-            exit 1
-        fi
-        sleep 1
-        waited=$((waited + 1))
-    done
-    echo "✅ Config volume created (${waited}s)"
-
-    # Generate cluster-specific kubeadm.conf
-    # Important: bindPort must ALWAYS be 6443 (container-internal port)
-    # The host port (CLUSTER_PORT) is mapped via podman port forwarding
-    VOLUME_PATH=$(podman volume inspect kinc-${CLUSTER_NAME}-config --format "{{.Mountpoint}}")
-    sed -e "s/clusterName: kinc/clusterName: kinc-${CLUSTER_NAME}/g" \
-        -e "s/kinc-control-plane/kinc-${CLUSTER_NAME}-control-plane/g" \
-        -e "s|podSubnet: 10\.244\.0\.0/16|podSubnet: ${CLUSTER_POD_SUBNET}|g" \
-        -e "s|serviceSubnet: 10\.96\.0\.0/16|serviceSubnet: ${CLUSTER_SERVICE_SUBNET}|g" \
-        runtime/config/kubeadm.conf > /tmp/kubeadm-${CLUSTER_NAME}.conf
-
-    # Copy the file into the volume path (rootless Podman volume is user-owned)
-    cp /tmp/kubeadm-${CLUSTER_NAME}.conf "$VOLUME_PATH/kubeadm.conf"
-
-    # The container mounts this volume with :Z, so under SELinux the file just
-    # written needs its context restored. Rootless Podman keeps the volume in
-    # the user's own tree, so the user can relabel it without privilege.
-    # AppArmor labels nothing, so there is nothing here for it to do.
-    if [ "${KINC_MAC:-none}" = "selinux" ] && command -v restorecon >/dev/null 2>&1; then
-        echo "🔧 Restoring SELinux context on config volume path..."
-        restorecon -R -v "$VOLUME_PATH"
-    else
-        echo "🔧 Config volume written (kernel MAC: ${KINC_MAC:-none})"
-    fi
-
-    rm -f /tmp/kubeadm-${CLUSTER_NAME}.conf
-    echo "✅ Cluster configuration volume prepared"
-fi
-
-
-# Step 4: Ensure image is available
-echo
-echo "🔧 Step 4: Ensuring image is available"
+echo "🔧 Step 3: Ensuring image is available"
 echo "🏗️ Using image: $IMAGE_NAME"
 
 # Check if image is remote (contains registry like ghcr.io, docker.io, quay.io, etc.)
@@ -753,6 +699,64 @@ else
     fi
     echo "✅ Local image found"
 fi
+
+# Step 4: Prepare cluster configuration volume
+echo
+if [[ "${USE_BAKED_IN_CONFIG:-}" == "true" ]]; then
+    echo "🔧 Step 4: Using baked-in configuration (skipping volume)"
+    echo "📋 Baked-in config mode: Cluster will use baked-in config from image"
+    # Remove config volume dependency from Quadlet file
+    sed -i '/kinc-config-volume.service/d' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
+    sed -i '/Volume=kinc-.*-config:/d' ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-control-plane.container
+    echo "✅ Baked-in configuration mode enabled"
+else
+    echo "🔧 Step 4: Preparing cluster configuration volume"
+    # Create the config volume and copy kubeadm.conf into it
+    systemctl --user daemon-reload
+    systemctl --user start kinc-${CLUSTER_NAME}-config-volume.service
+    
+    # Wait for volume to actually be created (systemd-driven, not arbitrary sleep)
+    echo "Waiting for config volume to be created..."
+    max_wait=30
+    waited=0
+    while ! podman volume inspect kinc-${CLUSTER_NAME}-config >/dev/null 2>&1; do
+        if [ $waited -ge $max_wait ]; then
+            echo "❌ Timeout waiting for config volume creation"
+            systemctl --user status kinc-${CLUSTER_NAME}-config-volume.service --no-pager
+            exit 1
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    echo "✅ Config volume created (${waited}s)"
+
+    # Generate cluster-specific kubeadm.conf, from the image's own unless
+    # KINC_KUBEADM_CONF names one (see lib-kubeadm-conf.sh).
+    # Important: bindPort must ALWAYS be 6443 (container-internal port)
+    # The host port (CLUSTER_PORT) is mapped via podman port forwarding
+    VOLUME_PATH=$(podman volume inspect kinc-${CLUSTER_NAME}-config --format "{{.Mountpoint}}")
+    cluster_kubeadm_conf "$IMAGE_NAME" "$CLUSTER_NAME" \
+        "$CLUSTER_POD_SUBNET" "$CLUSTER_SERVICE_SUBNET" > /tmp/kubeadm-${CLUSTER_NAME}.conf
+
+    # Copy the file into the volume path (rootless Podman volume is user-owned)
+    cp /tmp/kubeadm-${CLUSTER_NAME}.conf "$VOLUME_PATH/kubeadm.conf"
+
+    # The container mounts this volume with :Z, so under SELinux the file just
+    # written needs its context restored. Rootless Podman keeps the volume in
+    # the user's own tree, so the user can relabel it without privilege.
+    # AppArmor labels nothing, so there is nothing here for it to do.
+    if [ "${KINC_MAC:-none}" = "selinux" ] && command -v restorecon >/dev/null 2>&1; then
+        echo "🔧 Restoring SELinux context on config volume path..."
+        restorecon -R -v "$VOLUME_PATH"
+    else
+        echo "🔧 Config volume written (kernel MAC: ${KINC_MAC:-none})"
+    fi
+
+    rm -f /tmp/kubeadm-${CLUSTER_NAME}.conf
+    echo "✅ Cluster configuration volume prepared"
+fi
+
+
 
 # Step 5: Update container file with cluster-specific settings
 echo

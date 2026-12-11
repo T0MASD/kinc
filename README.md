@@ -709,7 +709,9 @@ USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 
 ### Mounted Config (Multi-Cluster)
 
-Mount custom configuration from `runtime/config/kubeadm.conf`:
+The image's own `kubeadm.conf`, with the cluster's name and subnets
+substituted, written into a per-cluster volume. Taken from the image being
+deployed, it always names the kubeadm that image installs:
 
 ```bash
 CLUSTER_NAME=myapp ./tools/deploy.sh
@@ -763,6 +765,8 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
 - `CLUSTER_NAME`: Cluster identifier (default: `default`)
 - `USE_BAKED_IN_CONFIG`: `true` to use the image's own kubeadm config instead of
   mounting one (see [Configuration Modes](#configuration-modes))
+- `KINC_KUBEADM_CONF`: a kubeadm config of your own to mount instead of the
+  image's (see [Custom kubeadm Configuration](#custom-kubeadm-configuration))
 - `FORCE_PORT`: Override port allocation (6443-6474 only)
 - `KINC_IMAGE`: The image every node runs (default: `localhost/kinc/node:v1.37.4`)
 - `KINC_SKIP_SYSCTL_CHECKS`: Skip the inotify/keyring limits **and the
@@ -891,22 +895,22 @@ kubectl get nodes
 
 ### Custom kubeadm Configuration
 
-Edit `runtime/config/kubeadm.conf` to customize:
-- API server arguments
-- Kubelet configuration
-- Feature gates
-
-Two things in it are not free to change. `kubernetesVersion` has to match the
-kubeadm in the image, which nothing checks for a mounted config. And
-`deploy.sh` gives each cluster its own pod and service subnets only while the
-file still has the defaults (`10.244.0.0/16`, `10.96.0.0/16`); set your own and
-every cluster deployed from it gets the same ranges.
-
-Then deploy with mounted config:
+Start from the image's own config, change what you need - API server
+arguments, kubelet configuration, feature gates - and point
+`KINC_KUBEADM_CONF` at it:
 
 ```bash
-CLUSTER_NAME=custom ./tools/deploy.sh
+podman run --rm --entrypoint cat "$KINC_IMAGE" /etc/kinc/kubeadm.conf > my-kubeadm.conf
+# edit my-kubeadm.conf
+KINC_KUBEADM_CONF=$PWD/my-kubeadm.conf CLUSTER_NAME=custom ./tools/deploy.sh
 ```
+
+Two things in it are not free to change. `kubernetesVersion` has to match the
+kubeadm in the image, which nothing checks for a config of your own - take a
+fresh copy when you change images. And `deploy.sh` gives each cluster its own
+pod and service subnets only while the file still has the defaults
+(`10.244.0.0/16`, `10.96.0.0/16`); set your own and every cluster deployed from
+it gets the same ranges.
 
 ### API-Server Audit Logging (Optional)
 
@@ -1178,9 +1182,9 @@ and meaningless on a large node, and on a small one a kill threshold that fires
 exactly when the cluster is busiest.
 
 A limit is yours to set once you have measured your own cluster. Put the
-numbers in your own patch directory and point `patches.directory` at it in a
-mounted `kubeadm.conf` — a mounted config replaces the baked one whole, these
-defaults included. The directory has to be inside the node, which `deploy.sh`
+numbers in your own patch directory and point `patches.directory` at it in
+your own `kubeadm.conf` (`KINC_KUBEADM_CONF`) — it replaces the image's whole,
+these defaults included. The directory has to be inside the node, which `deploy.sh`
 does not arrange - it mounts only `kubeadm.conf` - so add a volume for it in the
 node's `.container.d` drop-in. Patches apply at `kubeadm init`, so they reach
 new clusters only.
