@@ -11,6 +11,16 @@ on:
   # triggered by hand, which is a worse state than failing.
   pull_request:
   workflow_dispatch:
+  # Weekly, against main as it stands, with nothing pushed. Catches what changes
+  # underneath an unchanged commit: a Fedora update to the kubernetes1.37
+  # packages fails the build's kubeadm-version check and names both versions,
+  # and a rare timing fault gets one more chance to show. Mondays 04:23 UTC, off
+  # the hour, when scheduled runs are least likely to be delayed.
+  #
+  # GitHub disables a schedule after 60 days without repository activity; the
+  # Actions tab re-enables it.
+  schedule:
+    - cron: '23 4 * * 1'
 
 permissions:
   contents: read
