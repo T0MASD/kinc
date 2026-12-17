@@ -104,7 +104,7 @@ first:
 ```bash
 git clone https://github.com/T0MASD/kinc.git && cd kinc
 
-export KINC_IMAGE=ghcr.io/t0masd/kinc:v1.37.4-1
+export KINC_IMAGE=ghcr.io/t0masd/kinc:v1.38.0-0
 USE_BAKED_IN_CONFIG=true ./tools/deploy.sh
 ```
 
@@ -768,7 +768,7 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
 - `KINC_KUBEADM_CONF`: a kubeadm config of your own to mount instead of the
   image's (see [Custom kubeadm Configuration](#custom-kubeadm-configuration))
 - `FORCE_PORT`: Override port allocation (6443-6474 only)
-- `KINC_IMAGE`: The image every node runs (default: `localhost/kinc/node:v1.37.4`)
+- `KINC_IMAGE`: The image every node runs (default: `localhost/kinc/node:v1.38.0`)
 - `KINC_SKIP_SYSCTL_CHECKS`: Skip the inotify/keyring limits **and the
   `openvswitch`/`geneve` module check** (default: `false`). Without those modules
   the cluster reports success with CoreDNS stuck in ContainerCreating
@@ -957,7 +957,7 @@ podman run -d --name kinc-cluster \
   --sysctl net.netfilter.nf_conntrack_tcp_timeout_close_wait=3600 \
   -p 127.0.0.1:6443:6443/tcp \
   --env container=podman \
-  localhost/kinc/node:v1.37.4
+  localhost/kinc/node:v1.38.0
 
 # Wait for the cluster (about a minute)
 timeout 300 bash -c 'until podman exec kinc-cluster test -f /var/lib/kinc-initialized 2>/dev/null; do sleep 2; done'
@@ -1644,10 +1644,10 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=cluster02 ./tools/deploy.sh
 
 ## Components
 
-- **Kubernetes:** v1.37.4
+- **Kubernetes:** v1.38.0
 - **CRI-O:** v1.37.4
-- **kubeadm:** v1.37.4
-- **kubectl:** v1.37.4
+- **kubeadm:** v1.38.0
+- **kubectl:** v1.38.0
 - **CNI:** Antrea v2.7.0 (Open vSwitch datapath, geneve between nodes)
 - **Storage:** local-path-provisioner
 - **Base:** Fedora 45
