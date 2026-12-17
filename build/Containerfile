@@ -48,7 +48,12 @@ ARG CACHE_BUST=1
 # - packages needed by the container runtime (CRI-O/crun)
 # - misc packages a node needs for itself
 # - packages that provide semi-core kubernetes functionality
-RUN echo "Installing Packages (cache bust: $CACHE_BUST)..." \
+# TEST BUILD ONLY: Kubernetes 1.38 is not yet in Fedora 45's repositories
+# (FEDORA-2026-00cbaa44f2 is pending testing), so its RPMs come straight from
+# Koji. CRI-O stays at 1.37 because no 1.38 exists anywhere yet.
+ARG KOJI=https://kojipkgs.fedoraproject.org/packages
+RUN ARCH=$(uname -m) \
+    && echo "Installing Packages (cache bust: $CACHE_BUST)..." \
     && dnf update -y \
     # Everything from Fedora 45's released repositories; nothing is pinned.
     && dnf install -y \
@@ -66,9 +71,10 @@ RUN echo "Installing Packages (cache bust: $CACHE_BUST)..." \
       cri-o1.37 crun \
       containernetworking-plugins \
       container-selinux \
-      kubernetes1.37 \
-      kubernetes1.37-kubeadm \
-      cri-tools1.37 \
+      "${KOJI}/kubernetes1.38/1.38.0/1.fc45/${ARCH}/kubernetes1.38-1.38.0-1.fc45.${ARCH}.rpm" \
+      "${KOJI}/kubernetes1.38/1.38.0/1.fc45/${ARCH}/kubernetes1.38-client-1.38.0-1.fc45.${ARCH}.rpm" \
+      "${KOJI}/kubernetes1.38/1.38.0/1.fc45/${ARCH}/kubernetes1.38-kubeadm-1.38.0-1.fc45.${ARCH}.rpm" \
+      "${KOJI}/cri-tools1.38/1.38.0/1.fc45/${ARCH}/cri-tools1.38-1.38.0-1.fc45.${ARCH}.rpm" \
     && dnf clean all \
     # Fedora 45's containers-common (0.69.2) ships the signature policy at
     # /usr/share/containers/policy.json and no longer at /etc. CRI-O reads only

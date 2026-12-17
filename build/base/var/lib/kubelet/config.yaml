@@ -13,7 +13,6 @@ authorization:
   webhook:
     cacheAuthorizedTTL: 0s
     cacheUnauthorizedTTL: 0s
-cgroupDriver: cgroupfs
 cgroupRoot: /
 clusterDNS:
 - 10.96.0.10

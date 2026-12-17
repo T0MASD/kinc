@@ -15,7 +15,7 @@
 # instead of thirty minutes into a deploy.
 set -euo pipefail
 
-IMAGE="${1:-localhost/kinc/node:v1.37.4}"
+IMAGE="${1:-localhost/kinc/node:v1.38.0}"
 CHECK=/etc/kinc/scripts/kinc-check-pod-resources.sh
 status=0
 
@@ -39,7 +39,7 @@ metadata:
 spec:
   containers:
   - name: kube-apiserver
-    image: registry.k8s.io/kube-apiserver:v1.37.4
+    image: registry.k8s.io/kube-apiserver:v1.38.0
     resources:
       requests:
         cpu: 250m
@@ -81,7 +81,7 @@ metadata:
 spec:
   containers:
   - name: kube-apiserver
-    image: registry.k8s.io/kube-apiserver:v1.37.4
+    image: registry.k8s.io/kube-apiserver:v1.38.0
     resources:
       requests:
         cpu: 250m
