@@ -673,6 +673,9 @@ CP_ENV=""
 [[ -n "${KINC_AUDIT_RESOURCES:-}" ]] && CP_ENV+="Environment=KINC_AUDIT_RESOURCES=${KINC_AUDIT_RESOURCES}"$'\n'
 CP_ENV+="$(printf '%b' "$NODE_ENV")"
 
+IPV6_SYSCTLS=$(node_ipv6_sysctls)
+[ -n "$IPV6_SYSCTLS" ] || echo "ℹ️  No IPv6 on this host (ipv6.disable=1): nodes start without the IPv6 sysctls"
+
 CP_PUBLISH="PublishPort=${API_BIND}:${CLUSTER_PORT}:6443/tcp"
 [ -n "$WG_PUBLISH" ] && CP_PUBLISH+=$'\n'"$WG_PUBLISH"
 
@@ -701,6 +704,7 @@ render_node "${STATE_DIR}/units/kinc-${CLUSTER_NAME}-control-plane.render" \
     "IMAGE_PLACEHOLDER=${IMAGE_NAME}" \
     "NODE_CONTAINER_PLACEHOLDER=kinc-${CLUSTER_NAME}-control-plane" \
     "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+    "IPV6_SYSCTLS_PLACEHOLDER=${IPV6_SYSCTLS}" \
     "VAR_DATA_VOLUME_PLACEHOLDER=kinc-${CLUSTER_NAME}-var-data" \
     "ETC_KUBERNETES_VOLUME_PLACEHOLDER=kinc-${CLUSTER_NAME}-etc-kubernetes" \
     "CONFIG_MOUNT_PLACEHOLDER=${CONFIG_MOUNT}" \
@@ -1007,6 +1011,7 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
             "IMAGE_PLACEHOLDER=${IMAGE_NAME}" \
             "NODE_CONTAINER_PLACEHOLDER=${WORKER_CONTAINER}" \
             "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+            "IPV6_SYSCTLS_PLACEHOLDER=${IPV6_SYSCTLS}" \
             "VAR_DATA_VOLUME_PLACEHOLDER=${WORKER_CONTAINER}-var-data" \
             "ETC_KUBERNETES_VOLUME_PLACEHOLDER=${WORKER_CONTAINER}-etc-kubernetes" \
             "CONFIG_MOUNT_PLACEHOLDER=${CONFIG_MOUNT}" \
