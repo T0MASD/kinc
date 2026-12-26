@@ -791,7 +791,7 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
   unset). For what the cluster serves from a hostPort - an ingress controller on
   80/443, a DNS server on 53 - on a single node. Give an address to publish on one
   interface only, e.g. a tunnel's:
-  `KINC_EXTRA_PUBLISH="172.30.20.13:443:443/tcp 172.30.20.13:53:53/udp"`.
+  `KINC_EXTRA_PUBLISH="10.20.0.1:443:443/tcp 10.20.0.1:53:53/udp"`.
   Ports below 1024 need the host's `net.ipv4.ip_unprivileged_port_start` at or
   below them, because the node runs rootless
 - `KINC_NODE_SUBNET`, `KINC_WG_DIR`, `KINC_API_BIND`, `KINC_ADVERTISE`,
