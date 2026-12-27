@@ -634,6 +634,8 @@ sed "s/VolumeName=kinc-etc-kubernetes/VolumeName=kinc-${CLUSTER_NAME}-etc-kubern
 #   KINC_ADVERTISE       file holding the endpoint a joining node dials
 #   KINC_API_EXTRA_SANS  file of further API server names, one per line
 #   KINC_NODE_SUBNET     the /24 this machine's node containers sit on
+#   KINC_EXTRA_PUBLISH   further ports the control plane publishes, as podman
+#                        specs: "[ip:]hostPort:containerPort[/tcp|udp] ..."
 #
 # Only the control plane publishes a WireGuard port; the quadlet says why a
 # worker must not.
@@ -671,8 +673,28 @@ CP_ENV=""
 [[ -n "${KINC_AUDIT_RESOURCES:-}" ]] && CP_ENV+="Environment=KINC_AUDIT_RESOURCES=${KINC_AUDIT_RESOURCES}"$'\n'
 CP_ENV+="$(printf '%b' "$NODE_ENV")"
 
+IPV6_SYSCTLS=$(node_ipv6_sysctls)
+[ -n "$IPV6_SYSCTLS" ] || echo "ℹ️  No IPv6 on this host (ipv6.disable=1): nodes start without the IPv6 sysctls"
+
 CP_PUBLISH="PublishPort=${API_BIND}:${CLUSTER_PORT}:6443/tcp"
 [ -n "$WG_PUBLISH" ] && CP_PUBLISH+=$'\n'"$WG_PUBLISH"
+
+# Ports for what the cluster serves itself - an ingress controller's or a DNS
+# server's hostPort - published from the control plane, which on a single node is
+# the only node. Each is a podman spec, checked here rather than left to fail as a
+# unit that will not start: an address is bound as given, so a host serving on a
+# tunnel publishes on that tunnel's address and nowhere else.
+for spec in ${KINC_EXTRA_PUBLISH:-}; do
+    if ! [[ "$spec" =~ ^(([0-9]{1,3}\.){3}[0-9]{1,3}:)?([0-9]{1,5}):([0-9]{1,5})(/(tcp|udp))?$ ]]; then
+        echo "❌ KINC_EXTRA_PUBLISH: '$spec' is not [ip:]hostPort:containerPort[/tcp|udp]" >&2
+        exit 1
+    fi
+    if [ "${BASH_REMATCH[3]}" = "$CLUSTER_PORT" ] || [ "${BASH_REMATCH[4]}" = 6443 ]; then
+        echo "❌ KINC_EXTRA_PUBLISH: '$spec' collides with the API server's port" >&2
+        exit 1
+    fi
+    CP_PUBLISH+=$'\n'"PublishPort=${spec}"
+done
 
 render_node "${STATE_DIR}/units/kinc-${CLUSTER_NAME}-control-plane.render" \
     runtime/quadlet/kinc-node.container \
@@ -682,6 +704,7 @@ render_node "${STATE_DIR}/units/kinc-${CLUSTER_NAME}-control-plane.render" \
     "IMAGE_PLACEHOLDER=${IMAGE_NAME}" \
     "NODE_CONTAINER_PLACEHOLDER=kinc-${CLUSTER_NAME}-control-plane" \
     "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+    "IPV6_SYSCTLS_PLACEHOLDER=${IPV6_SYSCTLS}" \
     "VAR_DATA_VOLUME_PLACEHOLDER=kinc-${CLUSTER_NAME}-var-data" \
     "ETC_KUBERNETES_VOLUME_PLACEHOLDER=kinc-${CLUSTER_NAME}-etc-kubernetes" \
     "CONFIG_MOUNT_PLACEHOLDER=${CONFIG_MOUNT}" \
@@ -988,6 +1011,7 @@ if [ "$KINC_WORKERS" -gt 0 ]; then
             "IMAGE_PLACEHOLDER=${IMAGE_NAME}" \
             "NODE_CONTAINER_PLACEHOLDER=${WORKER_CONTAINER}" \
             "VIRT_DEVICES_PLACEHOLDER=${VIRT_DEVICES}" \
+            "IPV6_SYSCTLS_PLACEHOLDER=${IPV6_SYSCTLS}" \
             "VAR_DATA_VOLUME_PLACEHOLDER=${WORKER_CONTAINER}-var-data" \
             "ETC_KUBERNETES_VOLUME_PLACEHOLDER=${WORKER_CONTAINER}-etc-kubernetes" \
             "CONFIG_MOUNT_PLACEHOLDER=${CONFIG_MOUNT}" \

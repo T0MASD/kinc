@@ -60,3 +60,12 @@ render_node() {
     mkdir -p "$(dirname "$record")"
     printf '%s\0' "$@" > "$record"
 }
+
+# The node's IPv6 sysctls (IPV6_SYSCTLS_PLACEHOLDER), only where the host has IPv6.
+# A kernel booted with ipv6.disable=1 has no /proc/sys/net/ipv6, and crun will not
+# start a container asked to set a key that does not exist. kinc clusters are
+# IPv4, so there nothing is lost by not asking.
+node_ipv6_sysctls() {
+    [ -d "${KINC_PROC_NET:-/proc/sys/net}/ipv6" ] || return 0
+    echo "--sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.keep_addr_on_down=1"
+}

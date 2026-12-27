@@ -45,10 +45,10 @@ for q in runtime/quadlet/kinc-node.container; do
     # Rendered with the flag off, the line must be a clean PodmanArgs with no
     # placeholder left behind - a leftover would reach podman as a literal
     # argument and the node would not start.
-    rendered=$(sed "s|VIRT_DEVICES_PLACEHOLDER||g" "$q" | grep '^PodmanArgs=')
+    rendered=$(sed -e "s|VIRT_DEVICES_PLACEHOLDER||g" -e "s|IPV6_SYSCTLS_PLACEHOLDER||g" "$q" | grep '^PodmanArgs=')
     grep -q 'PLACEHOLDER' <<<"$rendered" && fail "${q}: placeholder survived substitution"
     grep -q -- '--device /dev/fuse' <<<"$rendered" || fail "${q}: lost --device /dev/fuse"
-    rendered_on=$(sed "s|VIRT_DEVICES_PLACEHOLDER|${args}|g" "$q" | grep '^PodmanArgs=')
+    rendered_on=$(sed -e "s|VIRT_DEVICES_PLACEHOLDER|${args}|g" -e "s|IPV6_SYSCTLS_PLACEHOLDER||g" "$q" | grep '^PodmanArgs=')
     grep -q -- '--device /dev/kvm' <<<"$rendered_on" || fail "${q}: devices did not substitute in"
 done
 ok "the node template substitutes cleanly on and off"
