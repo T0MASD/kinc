@@ -69,3 +69,17 @@ node_ipv6_sysctls() {
     [ -d "${KINC_PROC_NET:-/proc/sys/net}/ipv6" ] || return 0
     echo "--sysctl net.ipv6.conf.all.disable_ipv6=0 --sysctl net.ipv6.conf.all.keep_addr_on_down=1"
 }
+
+# The node's registries.conf(5) drop-in (REGISTRIES_CONF_VOLUME_PLACEHOLDER), from
+# KINC_REGISTRIES_CONF: a mount line, or nothing when it is unset. Refused, not
+# rendered, when the file is missing or not absolute - podman would create an
+# empty directory in its place and CRI-O would read no mirrors without a word.
+registries_conf_volume() {
+    local f="${KINC_REGISTRIES_CONF:-}"
+    [ -n "$f" ] || return 0
+    if [[ "$f" != /* ]] || [ ! -f "$f" ]; then
+        echo "❌ KINC_REGISTRIES_CONF: '$f' is not an absolute path to a file" >&2
+        return 1
+    fi
+    echo "Volume=${f}:/etc/containers/registries.conf.d/50-kinc.conf:ro,Z"
+}
