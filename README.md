@@ -794,6 +794,23 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
   `KINC_EXTRA_PUBLISH="10.20.0.1:443:443/tcp 10.20.0.1:53:53/udp"`.
   Ports below 1024 need the host's `net.ipv4.ip_unprivileged_port_start` at or
   below them, because the node runs rootless
+- `KINC_REGISTRIES_CONF`: an absolute path to a
+  [registries.conf(5)](https://github.com/containers/image/blob/main/docs/containers-registries.conf.5.md)
+  drop-in, mounted read-only into every node at
+  `/etc/containers/registries.conf.d/50-kinc.conf` (default: unset). For registry
+  mirrors, e.g. a pull-through cache: CRI-O tries each mirror in order and pulls
+  from the image's own registry when none answers, so a cache running inside the
+  cluster cannot stop it pulling the cache's own image. `deploy.sh` and
+  `join-host.sh` both read it; an existing node takes it on with
+  [`node-refresh.sh`](#node-refreshsh) once re-rendered.
+  ```toml
+  [[registry]]
+  prefix = "docker.io"
+  location = "docker.io"
+  [[registry.mirror]]
+  location = "127.0.0.1:5000/docker.io"
+  insecure = true
+  ```
 - `KINC_NODE_SUBNET`, `KINC_WG_DIR`, `KINC_API_BIND`, `KINC_ADVERTISE`,
   `KINC_API_EXTRA_SANS`, `KINC_KUBECONFIG_SERVER`: multi-host and naming; see
   [Deploy Multiple Nodes](#deploy-multiple-nodes) and the sections after it

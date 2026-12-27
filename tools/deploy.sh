@@ -636,6 +636,8 @@ sed "s/VolumeName=kinc-etc-kubernetes/VolumeName=kinc-${CLUSTER_NAME}-etc-kubern
 #   KINC_NODE_SUBNET     the /24 this machine's node containers sit on
 #   KINC_EXTRA_PUBLISH   further ports the control plane publishes, as podman
 #                        specs: "[ip:]hostPort:containerPort[/tcp|udp] ..."
+#   KINC_REGISTRIES_CONF a registries.conf(5) drop-in mounted into every node,
+#                        for registry mirrors (not only multi-host)
 #
 # Only the control plane publishes a WireGuard port; the quadlet says why a
 # worker must not.
@@ -654,6 +656,7 @@ EXTRA_SANS_VOLUME=""
 if [ -n "${KINC_API_EXTRA_SANS:-}" ]; then
     EXTRA_SANS_VOLUME="Volume=${KINC_API_EXTRA_SANS}:/etc/kinc/extra-sans:ro,Z"
 fi
+REGISTRIES_CONF_VOLUME=$(registries_conf_volume) || exit 1
 
 # Copy and customize container file
 # Mounted config is a volume the nodes deploy.sh creates mount; baked-in config
@@ -715,6 +718,7 @@ render_node "${STATE_DIR}/units/kinc-${CLUSTER_NAME}-control-plane.render" \
     "JOIN_CA_MOUNT_PLACEHOLDER=" \
     "ADVERTISE_VOLUME_PLACEHOLDER=${ADVERTISE_VOLUME}" \
     "EXTRA_SANS_VOLUME_PLACEHOLDER=${EXTRA_SANS_VOLUME}" \
+    "REGISTRIES_CONF_VOLUME_PLACEHOLDER=${REGISTRIES_CONF_VOLUME}" \
     "PUBLISH_PLACEHOLDER=${CP_PUBLISH}" \
     "NETWORK_UNIT_PLACEHOLDER=${NETWORK_UNIT}" \
     "NODE_IP_PLACEHOLDER=${CONTROL_PLANE_IP}" \
@@ -1024,6 +1028,7 @@ Volume=${STATE_DIR}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.serv
             "JOIN_CA_MOUNT_PLACEHOLDER=" \
             "ADVERTISE_VOLUME_PLACEHOLDER=" \
             "EXTRA_SANS_VOLUME_PLACEHOLDER=" \
+            "REGISTRIES_CONF_VOLUME_PLACEHOLDER=${REGISTRIES_CONF_VOLUME}" \
             "PUBLISH_PLACEHOLDER=" \
             "NETWORK_UNIT_PLACEHOLDER=${NETWORK_UNIT}" \
             "NODE_IP_PLACEHOLDER=${WORKER_NODE_IP}" \

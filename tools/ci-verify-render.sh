@@ -38,4 +38,25 @@ render "$d/t" "$d/extra" "A_PLACEHOLDER=1" "AB_PLACEHOLDER=2" "GONE_PLACEHOLDER=
     && ok "a value for a name the template lacks is refused, named, and nothing is written" \
     || bad "a value for a name the template lacks was dropped silently"
 
+# KINC_REGISTRIES_CONF: nothing when unset, a read-only mount of the file at the
+# drop-in path when set, and a refusal - not an empty mount - when it is wrong.
+[ -z "$(KINC_REGISTRIES_CONF='' registries_conf_volume)" ] \
+    && ok "no registries drop-in when KINC_REGISTRIES_CONF is unset" \
+    || bad "a registries drop-in was rendered with KINC_REGISTRIES_CONF unset"
+: > "$d/mirrors.conf"
+[ "$(KINC_REGISTRIES_CONF="$d/mirrors.conf" registries_conf_volume)" = \
+  "Volume=$d/mirrors.conf:/etc/containers/registries.conf.d/50-kinc.conf:ro,Z" ] \
+    && ok "KINC_REGISTRIES_CONF is mounted read-only as a registries.conf.d drop-in" \
+    || bad "KINC_REGISTRIES_CONF rendered as: $(KINC_REGISTRIES_CONF="$d/mirrors.conf" registries_conf_volume)"
+for f in "$d/missing.conf" mirrors.conf "$d"; do
+    if KINC_REGISTRIES_CONF="$f" registries_conf_volume >/dev/null 2>&1; then
+        bad "KINC_REGISTRIES_CONF='$f' was accepted"
+    else
+        ok "KINC_REGISTRIES_CONF=$(basename "$f") (missing, relative or a directory) is refused"
+    fi
+done
+grep -q '^REGISTRIES_CONF_VOLUME_PLACEHOLDER$' runtime/quadlet/kinc-node.container \
+    && ok "the node template carries REGISTRIES_CONF_VOLUME_PLACEHOLDER" \
+    || bad "the node template lacks REGISTRIES_CONF_VOLUME_PLACEHOLDER"
+
 exit $fail

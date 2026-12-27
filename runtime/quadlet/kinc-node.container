@@ -132,6 +132,13 @@ JOIN_CA_MOUNT_PLACEHOLDER
 # names the API server must answer to.
 ADVERTISE_VOLUME_PLACEHOLDER
 EXTRA_SANS_VOLUME_PLACEHOLDER
+# Registry mirrors for this node's CRI-O, a registries.conf(5) drop-in, on every
+# node when KINC_REGISTRIES_CONF is set and nothing otherwise. Mounted rather than
+# written: /etc here is the image's, so a file written into a running node is
+# gone at its next restart. A mirror that does not answer is skipped and the
+# image pulled from where it names, so a cache inside the cluster cannot keep
+# the cluster from pulling the cache's own image.
+REGISTRIES_CONF_VOLUME_PLACEHOLDER
 
 # Network configuration
 #

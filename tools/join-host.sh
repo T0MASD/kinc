@@ -313,6 +313,7 @@ YAML
         _prev=$(mktemp)
         cp "${STATE}/units/${INST}.render" "$_prev"
     fi
+    REGISTRIES_CONF_VOLUME=$(registries_conf_volume) || exit 1
     render_node "${STATE}/units/${INST}.render" \
         runtime/quadlet/kinc-node.container "${Q}/${INST}.container" \
         "NODE_ROLE_PLACEHOLDER=${_ROLE_NAME}" \
@@ -333,6 +334,7 @@ Volume=${STATE}/dropins/kinc-postinit:/etc/systemd/system/kinc-postinit.service.
         "JOIN_CA_MOUNT_PLACEHOLDER=${CA_VOLUME}" \
         "ADVERTISE_VOLUME_PLACEHOLDER=" \
         "EXTRA_SANS_VOLUME_PLACEHOLDER=" \
+        "REGISTRIES_CONF_VOLUME_PLACEHOLDER=${REGISTRIES_CONF_VOLUME}" \
         "PUBLISH_PLACEHOLDER=" \
         "NETWORK_UNIT_PLACEHOLDER=${NET}" \
         "NODE_IP_PLACEHOLDER=${POD_IP}" \
