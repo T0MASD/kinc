@@ -811,12 +811,44 @@ KINC_SKIP_SYSCTL_CHECKS=true CLUSTER_NAME=myapp ./tools/deploy.sh
   location = "127.0.0.1:5000/docker.io"
   insecure = true
   ```
+- `KINC_ADDONS_DIR`, `KINC_ADDONS`: what the cluster needs beyond what kinc
+  installs (default: unset). `KINC_ADDONS_DIR` is an absolute path to a directory
+  of add-ons and `KINC_ADDONS` the names under it to apply, in order; set both or
+  neither. Each name is a directory holding an executable `apply.sh`, which
+  `deploy.sh` runs on the host once the cluster has converged, given `KUBECONFIG`
+  (reaching the cluster from the host), `ADDON_DIR` (its own directory),
+  `KINC_CLUSTER_NAME`, and the rest of the caller's environment, which is how
+  credentials reach it without kinc holding them. An add-on must be idempotent:
+  it runs on every deploy, a resume included. The first failure fails the
+  deploy and names the add-on; a bad configuration is refused before anything
+  is created. [`apply-addons.sh`](#apply-addonssh) applies them again.
+  ```
+  addons/
+    cert-manager/apply.sh   # helm upgrade --install ...
+    issuers/apply.sh        # kubectl apply -f "$ADDON_DIR/issuers.yaml"
+  ```
+  ```bash
+  KINC_ADDONS_DIR=$PWD/addons KINC_ADDONS="cert-manager issuers" ./tools/deploy.sh
+  ```
 - `KINC_NODE_SUBNET`, `KINC_WG_DIR`, `KINC_API_BIND`, `KINC_ADVERTISE`,
   `KINC_API_EXTRA_SANS`, `KINC_KUBECONFIG_SERVER`: multi-host and naming; see
   [Deploy Multiple Nodes](#deploy-multiple-nodes) and the sections after it
 - `KINC_NODE_IMAGE_GC_HIGH`, `KINC_NODE_IMAGE_GC_LOW`: percentages at which the kubelet starts and stops collecting unused images (default: unset, collection by threshold off — images are still collected by age, `imageMaximumGCAge: 168h`)
 
   These three are **off by default and should stay off unless you own the filesystem.** A node's view of the disk is the *host's*, not its own share: with several nodes and your own machine behind one filesystem, "15% free" is 15% of your laptop, and a threshold fires for reasons that have nothing to do with the cluster. They are meaningful in the topology kinc is deployed in when a cluster spans machines — one or two nodes on a dedicated VM, where the node is most of the host — and setting them is how you assert that this is your case. `KINC_NODE_EVICTION_HARD` *replaces* the eviction map rather than merging into it, so state every signal you mean to set.
+
+### `apply-addons.sh`
+Apply a running cluster's add-ons again, with the same contract and order as
+`deploy.sh`: after fixing one that failed a deploy, after changing one, or after
+joining a control plane, whose join can reset what an add-on patched into
+kubeadm's own objects. On the cluster's host, the API's address and port come
+from the control plane's quadlet. From a workstation driving a remote kinc host,
+where the add-ons' helm and credentials are, set `KINC_ADDONS_KUBECONFIG` to a
+kubeconfig that reaches the cluster instead.
+
+```bash
+CLUSTER_NAME=default KINC_ADDONS_DIR=$PWD/addons KINC_ADDONS="cert-manager issuers" ./tools/apply-addons.sh
+```
 
 ### `cleanup.sh`
 Remove a kinc cluster and clean up all resources.

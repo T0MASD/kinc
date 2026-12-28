@@ -401,6 +401,10 @@ WORKER_CPUS="${KINC_WORKER_CPUS:-${KINC_NODE_CPUS:-}}"
 . "$(dirname "$0")/lib-kubeadm-conf.sh"
 # shellcheck source=tools/lib-render.sh
 . "$(dirname "$0")/lib-render.sh"
+# shellcheck source=tools/lib-addons.sh
+. "$(dirname "$0")/lib-addons.sh"
+# Refused here, before anything is created, rather than after the cluster is up.
+validate_addons || exit 1
 
 # shellcheck source=tools/lib-virt-devices.sh
 . "$(dirname "$0")/lib-virt-devices.sh"
@@ -638,6 +642,12 @@ sed "s/VolumeName=kinc-etc-kubernetes/VolumeName=kinc-${CLUSTER_NAME}-etc-kubern
 #                        specs: "[ip:]hostPort:containerPort[/tcp|udp] ..."
 #   KINC_REGISTRIES_CONF a registries.conf(5) drop-in mounted into every node,
 #                        for registry mirrors (not only multi-host)
+#
+# Add-ons (not only multi-host), applied once the cluster has converged; see
+# lib-addons.sh for the contract each one is held to:
+#
+#   KINC_ADDONS_DIR      an absolute path to a directory of add-ons
+#   KINC_ADDONS          the names under it to apply, in order
 #
 # Only the control plane publishes a WireGuard port; the quadlet says why a
 # worker must not.
@@ -1133,8 +1143,10 @@ fi
 _wait_converged() {
     local kc timeout=120
     kc=$(mktemp)
-    podman exec "kinc-${CLUSTER_NAME}-control-plane" cat /etc/kubernetes/admin.conf > "$kc" 2>/dev/null
-    sed -i "s|server: https://.*:6443|server: https://127.0.0.1:${CLUSTER_PORT}|g" "$kc"
+    # At the address the API is published on: loopback answers nothing when
+    # KINC_API_BIND names one particular address, and this then reported a
+    # healthy cluster as not converged after waiting out its timeout.
+    host_kubeconfig "$CLUSTER_NAME" "$API_BIND" "$CLUSTER_PORT" "$kc"
     if kubectl --kubeconfig="$kc" wait --for=condition=Available \
            --timeout="${timeout}s" -n kube-system deploy/coredns >/dev/null 2>&1; then
         echo "✅ Addons converged (CoreDNS available)"
@@ -1148,6 +1160,24 @@ _wait_converged() {
     rm -f "$kc"
 }
 _wait_converged
+
+# Add-ons last: they may need DNS, scheduling and storage, which is what
+# converged means above. A failure fails the deploy - the cluster is up, but it
+# is not the cluster that was asked for - and apply-addons.sh re-runs them.
+if [ -n "${KINC_ADDONS:-}" ]; then
+    _addons_kc=$(mktemp)
+    if ! host_kubeconfig "$CLUSTER_NAME" "$API_BIND" "$CLUSTER_PORT" "$_addons_kc"; then
+        rm -f "$_addons_kc"
+        echo "❌ Could not read the cluster's kubeconfig to apply add-ons" >&2
+        exit 1
+    fi
+    apply_addons "$CLUSTER_NAME" "$_addons_kc" || {
+        rm -f "$_addons_kc"
+        echo "   The cluster is up. Fix the add-on, then: CLUSTER_NAME=${CLUSTER_NAME} ./tools/apply-addons.sh" >&2
+        exit 1
+    }
+    rm -f "$_addons_kc"
+fi
 
 echo
 echo "✅ Deployment complete!"
