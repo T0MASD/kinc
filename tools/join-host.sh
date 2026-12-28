@@ -54,7 +54,7 @@ set -euo pipefail
 ARGS=("$@")    # as given, for the commands a refusal suggests
 CP_ADDR="$1"; CA_HASH="$2"; SUBNET="$3"; shift 3
 
-IMAGE="${KINC_IMAGE:-localhost/kinc/node:v1.37.4}"
+IMAGE="${KINC_IMAGE:-localhost/kinc/node:v1.38.0}"
 # The cluster's shared control-plane material, needed only to join a control
 # plane. Copied here from ~/.local/share/kinc/<cluster>/ca on the machine that
 # created the cluster.

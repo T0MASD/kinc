@@ -48,6 +48,8 @@ ARG CACHE_BUST=1
 # - packages needed by the container runtime (CRI-O/crun)
 # - misc packages a node needs for itself
 # - packages that provide semi-core kubernetes functionality
+# CRI-O stays at 1.37: no CRI-O 1.38 exists yet, in Fedora or upstream. The
+# 1.38 kubelet takes its cgroup driver from CRI-O.
 RUN echo "Installing Packages (cache bust: $CACHE_BUST)..." \
     && dnf update -y \
     # Everything from Fedora 45's released repositories; nothing is pinned.
@@ -66,9 +68,9 @@ RUN echo "Installing Packages (cache bust: $CACHE_BUST)..." \
       cri-o1.37 crun \
       containernetworking-plugins \
       container-selinux \
-      kubernetes1.37 \
-      kubernetes1.37-kubeadm \
-      cri-tools1.37 \
+      kubernetes1.38 \
+      kubernetes1.38-kubeadm \
+      cri-tools1.38 \
     && dnf clean all \
     # Fedora 45's containers-common (0.69.2) ships the signature policy at
     # /usr/share/containers/policy.json and no longer at /etc. CRI-O reads only
