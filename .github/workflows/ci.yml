@@ -1073,7 +1073,13 @@ jobs:
           # Both are gone, not just the one cleanup.sh defaults to.
           left=$(podman ps -a --format '{{.Names}}' | grep -E '^kinc-(default|cluster01)-' || true)
           [ -z "$left" ] || { echo "❌ still present after cleanup: $left"; exit 1; }
-          echo "✅ Cleanup complete: no node of either cluster remains"
+          # Nor any unit file: the network unit has no dash after the cluster
+          # name and once outlived cleanup. Drop-in directories are the user's.
+          units=$(find ~/.config/containers/systemd -maxdepth 1 -type f \
+                    \( -name 'kinc-default.*' -o -name 'kinc-default-*' \
+                       -o -name 'kinc-cluster01.*' -o -name 'kinc-cluster01-*' \) 2>/dev/null || true)
+          [ -z "$units" ] || { echo "❌ unit files left after cleanup: $units"; exit 1; }
+          echo "✅ Cleanup complete: no node or unit file of either cluster remains"
         shell: bash
       # The analysis phase: every check that reads the capture, after teardown.
       # What belongs here and why is in the script - briefly, a question like

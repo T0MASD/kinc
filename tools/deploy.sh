@@ -1141,14 +1141,14 @@ fi
 # Ready therefore cluster usable" is a trap two separate consumers have fallen
 # into from opposite directions.
 _wait_converged() {
-    local kc timeout=120
-    kc=$(mktemp)
-    # At the address the API is published on: loopback answers nothing when
-    # KINC_API_BIND names one particular address, and this then reported a
-    # healthy cluster as not converged after waiting out its timeout.
-    host_kubeconfig "$CLUSTER_NAME" "$API_BIND" "$CLUSTER_PORT" "$kc"
-    if kubectl --kubeconfig="$kc" wait --for=condition=Available \
-           --timeout="${timeout}s" -n kube-system deploy/coredns >/dev/null 2>&1; then
+    local timeout=120
+    # The control plane's own kubectl, as the worker waits above use: the host
+    # needs no kubectl of its own, and a host without one reported a healthy
+    # cluster as not converged after waiting out the timeout. In the node, the
+    # admin kubeconfig reaches the API whatever KINC_API_BIND publishes it on.
+    if podman exec "${CONTROL_PLANE_NAME}" kubectl --kubeconfig /etc/kubernetes/admin.conf \
+           wait --for=condition=Available --timeout="${timeout}s" \
+           -n kube-system deploy/coredns >/dev/null 2>&1; then
         echo "✅ Addons converged (CoreDNS available)"
     else
         # Said rather than swallowed: the cluster may still be usable, and the
@@ -1157,7 +1157,6 @@ _wait_converged() {
         echo "   The cluster is up but its addons are still converging; check with"
         echo "   kubectl get pods -A before relying on DNS or scheduling."
     fi
-    rm -f "$kc"
 }
 _wait_converged
 
