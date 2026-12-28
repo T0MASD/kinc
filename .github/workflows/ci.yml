@@ -150,6 +150,10 @@ jobs:
         run: ./tools/ci-verify-render.sh
         shell: bash
 
+      - name: The add-on hook refuses what cannot work and runs in order
+        run: ./tools/ci-verify-addons.sh
+        shell: bash
+
       # No cluster and no /dev/kvm needed - a runner has neither reliably, and
       # what matters is what these checks SAY when a host is not ready.
       - name: KubeVirt passthrough is off by default and refuses a bad host
@@ -198,6 +202,9 @@ jobs:
           # this way.
           KINC_AUDIT_RESOURCES="$(./tools/faro-audit-resources.sh)"
           export KINC_AUDIT_RESOURCES
+          # Two add-ons, the second failing unless the first already ran, so the
+          # deploy proves the hook applies them, in order, against the cluster.
+          export KINC_ADDONS_DIR="$PWD/tools/ci-addons" KINC_ADDONS="first second"
           
           # Deploy using systemd-driven approach
           ./tools/deploy.sh
@@ -317,6 +324,19 @@ jobs:
           
           echo ""
           echo "✅ Cluster validated"
+        shell: bash
+
+      - name: The deploy applied its add-ons, and applying them again changes nothing
+        run: |
+          set -euo pipefail
+          got=$(kubectl -n kube-public get configmap kinc-ci-addons -o jsonpath='{.data.first} {.data.second}')
+          [ "$got" = "default second" ] || { echo "❌ add-ons not applied as named: '$got'"; exit 1; }
+          echo "✅ both add-ons applied, in order, with KINC_CLUSTER_NAME and ADDON_DIR"
+          before=$(kubectl -n kube-public get configmap kinc-ci-addons -o jsonpath='{.metadata.resourceVersion}')
+          CLUSTER_NAME=default KINC_ADDONS_DIR="$PWD/tools/ci-addons" KINC_ADDONS="first second" ./tools/apply-addons.sh
+          after=$(kubectl -n kube-public get configmap kinc-ci-addons -o jsonpath='{.metadata.resourceVersion}')
+          [ "$before" = "$after" ] || { echo "❌ re-applying changed the object ($before -> $after)"; exit 1; }
+          echo "✅ apply-addons.sh re-ran them from the quadlet's address with no change"
         shell: bash
 
       # Antrea replaces kindnet, so the gate has to check the datapath rather
