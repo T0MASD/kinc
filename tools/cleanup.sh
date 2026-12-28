@@ -98,6 +98,16 @@ rm -f ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-*.* 2>/dev/null || true
 # match. Left behind, it named a network that no longer existed and kept a unit
 # of the removed cluster in user systemd.
 rm -f ~/.config/containers/systemd/kinc-${CLUSTER_NAME}.network
+# Asserted rather than hoped, as the state above is: a unit left here still
+# generates a service for a cluster that no longer exists. Only files count - the drop-in
+# directories the glob also matches are the user's to keep.
+_left=$(find ~/.config/containers/systemd -maxdepth 1 -type f \
+          \( -name "kinc-${CLUSTER_NAME}-*.*" -o -name "kinc-${CLUSTER_NAME}.network" \) 2>/dev/null || true)
+if [ -n "$_left" ]; then
+    echo "❌ Quadlet files survived removal:"
+    echo "$_left"
+    exit 1
+fi
 rm -f ~/.config/systemd/user/kinc-${CLUSTER_NAME}.slice
 echo "✅ Quadlet files removed"
 

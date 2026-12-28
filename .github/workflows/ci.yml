@@ -79,11 +79,28 @@ jobs:
           [ "$arch" = "arm64" ] || { echo "::error::expected arm64, got $arch"; exit 1; }
         shell: bash
 
-      - name: Deploy cluster (baked-in config)
+      # Deployed with no kubectl on the host, as on a host that has none: the
+      # runner's own kubectl once hid a convergence wait that needed it, and a
+      # host without one got a false "CoreDNS did not become available".
+      - name: Deploy cluster (baked-in config, no host kubectl)
         run: |
+          set -euo pipefail
           export CLUSTER_NAME=default
           export USE_BAKED_IN_CONFIG=true
-          ./tools/deploy.sh
+          # Shadowed, not removed from PATH: the directory it lives in may hold
+          # tools deploy.sh does need. The shim fails as a missing command
+          # would, and leaves a mark if anything calls it.
+          shim=$(mktemp -d)
+          printf '#!/bin/sh\necho "$*" >> %s/called\nexit 127\n' "$shim" > "$shim/kubectl"
+          chmod +x "$shim/kubectl"
+          PATH="$shim:$PATH" ./tools/deploy.sh 2>&1 | tee /tmp/deploy.log
+          [ ! -e "$shim/called" ] \
+              || { echo "::error::deploy.sh called the host's kubectl: $(cat "$shim/called")"; exit 1; }
+          grep -q "Addons converged (CoreDNS available)" /tmp/deploy.log \
+              || { echo "::error::the convergence wait did not pass without host kubectl"; exit 1; }
+          ! grep -q "did not become available" /tmp/deploy.log \
+              || { echo "::error::false CoreDNS warning without host kubectl"; exit 1; }
+          echo "✅ Deployed and converged with no kubectl on the host"
         shell: bash
 
       - name: Verify configuration validation
@@ -1067,19 +1084,15 @@ jobs:
         if: always()
         run: |
           echo "=== Cleaning up both clusters ==="
-          ./tools/cleanup.sh default || true
-          ./tools/cleanup.sh cluster01 || true
+          # Not '|| true': cleanup.sh fails when a unit file survives it, and
+          # that is the check for both clusters.
+          ./tools/cleanup.sh default
+          ./tools/cleanup.sh cluster01
           systemctl --user reset-failed || true
           # Both are gone, not just the one cleanup.sh defaults to.
           left=$(podman ps -a --format '{{.Names}}' | grep -E '^kinc-(default|cluster01)-' || true)
           [ -z "$left" ] || { echo "❌ still present after cleanup: $left"; exit 1; }
-          # Nor any unit file: the network unit has no dash after the cluster
-          # name and once outlived cleanup. Drop-in directories are the user's.
-          units=$(find ~/.config/containers/systemd -maxdepth 1 -type f \
-                    \( -name 'kinc-default.*' -o -name 'kinc-default-*' \
-                       -o -name 'kinc-cluster01.*' -o -name 'kinc-cluster01-*' \) 2>/dev/null || true)
-          [ -z "$units" ] || { echo "❌ unit files left after cleanup: $units"; exit 1; }
-          echo "✅ Cleanup complete: no node or unit file of either cluster remains"
+          echo "✅ Cleanup complete: no node of either cluster remains"
         shell: bash
       # The analysis phase: every check that reads the capture, after teardown.
       # What belongs here and why is in the script - briefly, a question like
