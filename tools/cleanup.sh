@@ -94,6 +94,10 @@ echo "Removing Quadlet files..."
 # theirs to keep. rm deletes every file it can and fails only on those, so the guard preserves them and stops
 # that failure aborting the cleanup under set -e.
 rm -f ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-*.* 2>/dev/null || true
+# The network unit is kinc-<cluster>.network, with no dash for the glob above to
+# match. Left behind, it named a network that no longer existed and kept a unit
+# of the removed cluster in user systemd.
+rm -f ~/.config/containers/systemd/kinc-${CLUSTER_NAME}.network
 rm -f ~/.config/systemd/user/kinc-${CLUSTER_NAME}.slice
 echo "✅ Quadlet files removed"
 
@@ -107,7 +111,7 @@ echo "🎯 Complete cleanup commands (for reference):"
 echo "  systemctl --user stop kinc-${CLUSTER_NAME}-control-plane.service kinc-${CLUSTER_NAME}-var-data-volume.service kinc-${CLUSTER_NAME}-config-volume.service"
 echo "  podman rm -f kinc-${CLUSTER_NAME}-control-plane"
 echo "  podman volume rm kinc-${CLUSTER_NAME}-var-data kinc-${CLUSTER_NAME}-config kinc-${CLUSTER_NAME}-etc-kubernetes"
-echo "  rm -f ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-*.*"
+echo "  rm -f ~/.config/containers/systemd/kinc-${CLUSTER_NAME}-*.* ~/.config/containers/systemd/kinc-${CLUSTER_NAME}.network"
 echo "  systemctl --user daemon-reload"
 echo
 echo "✅ Rootless cleanup complete!"
